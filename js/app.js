@@ -1,5 +1,5 @@
 /**
- * GradeYard v1.2 — Offline-First Mobile PWA Application Controller (Harrison Hardscaping LLC)
+ * GradeYard v1.3 — Offline-First Mobile PWA Application Controller (Harrison AI Agents / Harrison Arbitrage LLC)
  * Implements all 7 Phase-1 screens + v1.1 Fixed 5-Gal Bucket Reticle
  * and Photo Tap-to-Count Yard Material Inventory.
  */
@@ -8,6 +8,7 @@ import {
   initDatabase,
   getProfile,
   saveProfile,
+  DEFAULT_LOGO_BASE64,
   getAllMaterials,
   saveMaterial,
   deleteMaterial,
@@ -52,7 +53,8 @@ import {
   WakeLockController,
   GPS_ACCURACY_WARN_FT,
   getSingleGpsFix,
-  compressImageFile
+  compressImageFile,
+  compressSquareLogoFile
 } from './sensors.js';
 
 import {
@@ -2516,15 +2518,20 @@ function renderPdfScreen(main) {
           }
           <div>
             <div style="font-size:1.15rem; font-weight:900;">${esc(
-              profile.business_name || 'Harrison Hardscaping LLC'
+              profile.business_name || 'Your Company Name'
             )}</div>
             <div class="muted" style="font-size:0.82rem;">
               ${esc([profile.address, profile.phone, profile.license_no ? `Lic #${profile.license_no}` : ''].filter(Boolean).join(' | '))}
             </div>
             ${
-              profile.estimator_name
-                ? `<div class="muted" style="font-size:0.82rem;">Estimator: ${esc(
-                    profile.estimator_name
+              profile.email || profile.estimator_name
+                ? `<div class="muted" style="font-size:0.82rem;">${esc(
+                    [
+                      profile.email || '',
+                      profile.estimator_name ? `Estimator: ${profile.estimator_name}` : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' | ')
                   )}</div>`
                 : ''
             }
@@ -2778,20 +2785,57 @@ function renderSettingsScreen(main) {
 
   main.innerHTML = `
     <div class="card">
-      <div class="card-title">Company Profile &amp; PDF Branding</div>
+      <div class="card-title">
+        <span>Profile Configuration &amp; PDF Branding</span>
+        <span class="badge badge-pass">PDF Synced</span>
+      </div>
       <form id="profile-form">
         <div class="field-group">
-          <label for="set-biz">Business Name</label>
-          <input id="set-biz" class="input" value="${esc(p.business_name)}" />
+          <label>Square Logo (1:1 — Saved Offline &amp; Printed on PDF Letterhead)</label>
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px; border:1.5px dashed var(--gold-dark); border-radius:10px; background:var(--bg-subtle);">
+            <div style="width:76px; height:76px; min-width:76px; border-radius:10px; border:2px solid var(--gold); background:#0d1117; overflow:hidden; display:flex; align-items:center; justify-content:center;">
+              ${
+                p.logo_base64
+                  ? `<img src="${p.logo_base64}" alt="Company square logo" style="width:100%; height:100%; object-fit:cover; display:block;" />`
+                  : `<span class="muted" style="font-size:0.72rem; text-align:center; padding:4px;">1:1 Logo</span>`
+              }
+            </div>
+            <div style="flex:1; min-width:170px;">
+              <div class="muted" style="font-size:0.78rem; margin-bottom:8px;">Any uploaded image is auto-cropped to a crisp 1:1 square for your PDF header.</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <label class="btn btn-primary btn-sm" style="margin:0;">
+                  Upload Square Logo
+                  <input id="set-logo-file" type="file" accept="image/*" hidden />
+                </label>
+                <button type="button" class="btn btn-sm" id="btn-reset-logo">Default</button>
+                ${
+                  p.logo_base64
+                    ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-logo">Remove</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
         </div>
+
         <div class="field-group">
-          <label for="set-addr">Street Address</label>
-          <input id="set-addr" class="input" value="${esc(p.address)}" />
+          <label for="set-biz">Company Name</label>
+          <input id="set-biz" class="input" value="${esc(p.business_name)}" placeholder="Your Company Name" />
         </div>
         <div class="form-grid-2">
           <div class="field-group">
-            <label for="set-phone">Phone</label>
-            <input id="set-phone" class="input" type="tel" value="${esc(p.phone)}" />
+            <label for="set-email">Email Address</label>
+            <input id="set-email" class="input" type="email" value="${esc(p.email)}" placeholder="info@company.com" />
+          </div>
+          <div class="field-group">
+            <label for="set-phone">Phone Number</label>
+            <input id="set-phone" class="input" type="tel" value="${esc(p.phone)}" placeholder="443-991-9896" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="set-addr">Location / Street Address</label>
+            <input id="set-addr" class="input" value="${esc(p.address)}" />
           </div>
           <div class="field-group">
             <label for="set-lic">License / Reg #</label>
@@ -2801,26 +2845,6 @@ function renderSettingsScreen(main) {
         <div class="field-group">
           <label for="set-est">Estimator Name</label>
           <input id="set-est" class="input" value="${esc(p.estimator_name)}" />
-        </div>
-
-        <div class="field-group">
-          <label>Company Logo (Stored Offline in IndexedDB)</label>
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            ${
-              p.logo_base64
-                ? `<img src="${p.logo_base64}" alt="Company logo" class="pdf-sheet-logo" />`
-                : `<span class="muted">No logo uploaded</span>`
-            }
-            <label class="btn btn-sm" style="margin:0;">
-              Upload Logo
-              <input id="set-logo-file" type="file" accept="image/*" hidden />
-            </label>
-            ${
-              p.logo_base64
-                ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-logo">Remove</button>`
-                : ''
-            }
-          </div>
         </div>
 
         <p class="section-label" style="margin-top:14px;">Engineering Defaults</p>
@@ -2941,12 +2965,12 @@ function renderSettingsScreen(main) {
     <div class="card">
       <div class="card-title">
         <span>About GradeYard</span>
-        <span class="badge badge-pass">v1.2.0</span>
+        <span class="badge badge-pass">v1.3.0</span>
       </div>
       <div style="display:grid; gap:8px; font-size:0.9rem; color:var(--text-muted);">
-        <div><strong style="color:var(--text-main);">Brand &amp; Owner:</strong> Harrison Hardscaping LLC (harrisonhardscaping.com)</div>
-        <div><strong style="color:var(--text-main);">Developed &amp; Published By:</strong> Harrison Arbitrage LLC</div>
-        <div><strong style="color:var(--text-main);">Architecture:</strong> 100% Offline-First Static PWA (IndexedDB Local Storage)</div>
+        <div><strong style="color:var(--text-primary);">Developer:</strong> Harrison AI Agents (harrisonaiagents.com)</div>
+        <div><strong style="color:var(--text-primary);">Publisher:</strong> Harrison Arbitrage LLC (D-U-N-S 14-199-8871)</div>
+        <div><strong style="color:var(--text-primary);">Architecture:</strong> 100% Offline-First Static PWA (IndexedDB Local Storage)</div>
       </div>
     </div>
   `;
@@ -2955,39 +2979,50 @@ function renderSettingsScreen(main) {
     e.preventDefault();
     await saveProfile({
       ...p,
-      business_name: document.getElementById('set-biz').value,
-      address: document.getElementById('set-addr').value,
-      phone: document.getElementById('set-phone').value,
-      license_no: document.getElementById('set-lic').value,
-      estimator_name: document.getElementById('set-est').value,
+      business_name: document.getElementById('set-biz').value.trim(),
+      email: document.getElementById('set-email').value.trim(),
+      address: document.getElementById('set-addr').value.trim(),
+      phone: document.getElementById('set-phone').value.trim(),
+      license_no: document.getElementById('set-lic').value.trim(),
+      estimator_name: document.getElementById('set-est').value.trim(),
       min_pass_grade: Number(document.getElementById('set-min-pass').value) || 1.0,
       max_pass_grade: Number(document.getElementById('set-max-pass').value) || 2.0,
       truck_capacity_yd3: Math.max(1, Number(document.getElementById('set-truck-cap').value) || 15)
     });
     await refreshData();
-    showToast('Branding & engineering defaults saved');
+    showToast('Profile configuration & PDF branding saved');
   };
 
   document.getElementById('set-logo-file').onchange = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     try {
-      const comp = await compressImageFile(file, 480, 0.85);
-      await saveProfile({ ...p, logo_base64: comp.dataUrl });
+      const comp = await compressSquareLogoFile(file, 512, 0.86);
+      await saveProfile({ ...p, logo_base64: comp.dataUrl, logo_cleared: false });
       await refreshData();
-      showToast('Company logo updated');
+      showToast('Square company logo saved for PDF letterhead');
       renderSettingsScreen(main);
     } catch (err) {
       showToast(err.message);
     }
   };
 
+  const resetLogoBtn = document.getElementById('btn-reset-logo');
+  if (resetLogoBtn) {
+    resetLogoBtn.onclick = async () => {
+      await saveProfile({ ...p, logo_base64: DEFAULT_LOGO_BASE64, logo_cleared: false });
+      await refreshData();
+      showToast('Default square logo restored');
+      renderSettingsScreen(main);
+    };
+  }
+
   const clearLogoBtn = document.getElementById('btn-clear-logo');
   if (clearLogoBtn) {
     clearLogoBtn.onclick = async () => {
-      await saveProfile({ ...p, logo_base64: '' });
+      await saveProfile({ ...p, logo_base64: '', logo_cleared: true });
       await refreshData();
-      showToast('Logo removed');
+      showToast('Logo removed from profile & PDF');
       renderSettingsScreen(main);
     };
   }

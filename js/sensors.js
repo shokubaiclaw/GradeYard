@@ -345,3 +345,39 @@ export function normalizeImageToJpeg(dataUrl, maxDimension = 800, quality = 0.85
     img.src = dataUrl;
   });
 }
+
+/**
+ * Square 1:1 Center-Crop Logo Compressor for Profile Configuration & PDF Letterhead.
+ * Center-crops any uploaded logo image into a crisp square JPEG data URI.
+ */
+export function compressSquareLogoFile(file, size = 512, quality = 0.86) {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      reject(new Error('No logo image selected.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read logo file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid logo image format.'));
+      img.onload = () => {
+        const side = Math.min(img.width, img.height);
+        const sx = Math.floor((img.width - side) / 2);
+        const sy = Math.floor((img.height - side) / 2);
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#0D1117';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const sizeKB = Math.round((dataUrl.length * 0.75) / 1024);
+        resolve({ dataUrl, width: size, height: size, sizeKB });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
