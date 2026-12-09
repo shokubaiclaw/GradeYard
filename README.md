@@ -1,3 +1,16 @@
+# GradeYard v1.3 — Offline-First Field Estimator PWA
+
+**Developer:** Harrison AI Agents (`harrisonaiagents.com`)  
+**Publisher:** Harrison Arbitrage LLC (`HA_LLC`, D-U-N-S `14-199-8871`)
+
+### v1.3.0 Release Highlights
+- **Settings -> Profile Configuration:** Upload any logo image (auto center-cropped to 1:1 square via `compressSquareLogoFile` and stored offline in IndexedDB `contractor_profile.logo_base64` with live preview, Default restore, and Remove actions) plus editable **Company Name**, **Email Address**, **Phone Number**, **Location/Address**, **License #**, and **Estimator Name**.
+- **Pre-Seeded Defaults:** Pre-populated with Harrison Hardscaping LLC, `info@harrisonhardscaping.com`, `443-991-9896`, `Glen Burnie, MD`, and the Dark Hardscaping square logo (`./assets/default-logo.jpg` + embedded data URI).
+- **Dynamic PDF Letterhead (`js/pdf-export.js`):** Renders the saved square profile logo in a gold-framed square badge on the Slate Blue (`#2b4c6f`) letterhead alongside Company Name, Email Address, Phone Number, Address, and Estimator.
+- **2-Layer Attribution:** Updated app shell, manifest, service worker, and Settings -> About card to `Developer: Harrison AI Agents` and `Publisher: Harrison Arbitrage LLC (D-U-N-S 14-199-8871)`.
+
+---
+
 # GradeYard v1.2 — Bulk Volume, Yard Item Counter & Drainage Slope PWA
 
 **Brand & Owner:** Harrison Hardscaping LLC (`https://harrisonhardscaping.com`)  
