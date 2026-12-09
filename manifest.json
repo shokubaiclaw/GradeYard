@@ -1,0 +1,26 @@
+{
+  "name": "GradeYard — Bulk Volume & Drainage Slope Estimator",
+  "short_name": "GradeYard",
+  "description": "Offline-first field estimator for bulk material stockpile volumes, yard grading slope HUD, buried-line trench pins, and branded PDF estimates by Harrison Arbitrage LLC.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F3F4F6",
+  "theme_color": "#111827",
+  "categories": ["business", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
