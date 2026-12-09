@@ -1,10 +1,11 @@
 /**
- * GradeYard IndexedDB Persistence Layer (GradeYardDB, Version 1)
- * Implements the exact 6-store schema from HA_LLC-GradeYard_WebMVP_Spec_v1.
+ * GradeYard IndexedDB Persistence Layer (GradeYardDB, Version 2)
+ * v1.1 adds discrete yard item counting (item_counts) & civil/sitework unit_catalog
+ * alongside the 6 core Phase-1 stores.
  */
 
 export const DB_NAME = 'GradeYardDB';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 export const DEFAULT_MATERIALS = [
   {
@@ -22,6 +23,14 @@ export const DEFAULT_MATERIALS = [
     unit_price: 34.0,
     price_unit: 'ton',
     swell_pct: 10
+  },
+  {
+    key: 'riprap_class1',
+    label: 'Class I Granite Riprap',
+    density_lbs_yd3: 2600,
+    unit_price: 58.0,
+    price_unit: 'ton',
+    swell_pct: 15
   },
   {
     key: 'pea_gravel',
@@ -65,12 +74,78 @@ export const DEFAULT_MATERIALS = [
   }
 ];
 
+export const DEFAULT_UNIT_ITEMS = [
+  {
+    key: 'rcp_15_8ft',
+    label: '15" RCP Concrete Pipe (8 ft)',
+    unit_type: 'joint',
+    unit_length_ft: 8,
+    unit_price: 210.0
+  },
+  {
+    key: 'rcp_18_8ft',
+    label: '18" RCP Concrete Pipe (8 ft)',
+    unit_type: 'joint',
+    unit_length_ft: 8,
+    unit_price: 265.0
+  },
+  {
+    key: 'rcp_24_8ft',
+    label: '24" RCP Concrete Pipe (8 ft)',
+    unit_type: 'joint',
+    unit_length_ft: 8,
+    unit_price: 360.0
+  },
+  {
+    key: 'manhole_cone',
+    label: 'Precast Manhole Cone / Riser',
+    unit_type: 'ea',
+    unit_length_ft: 0,
+    unit_price: 485.0
+  },
+  {
+    key: 'hdpe_corr_12',
+    label: '12" Corrugated HDPE Pipe (20 ft)',
+    unit_type: 'stick',
+    unit_length_ft: 20,
+    unit_price: 195.0
+  },
+  {
+    key: 'pvc_sch40_2_sweep',
+    label: '2" Sch 40 PVC Conduit Sweep',
+    unit_type: 'ea',
+    unit_length_ft: 0,
+    unit_price: 24.0
+  },
+  {
+    key: 'hdpe_power_2_red',
+    label: '2" HDPE Power Conduit (Red Stripe)',
+    unit_type: 'stick',
+    unit_length_ft: 20,
+    unit_price: 48.0
+  },
+  {
+    key: 'steel_tpost_6ft',
+    label: '6-ft Steel T-Post (Silt Fence)',
+    unit_type: 'ea',
+    unit_length_ft: 0,
+    unit_price: 7.5
+  },
+  {
+    key: 'u_channel_post',
+    label: 'Galvanized U-Channel Post',
+    unit_type: 'ea',
+    unit_length_ft: 0,
+    unit_price: 18.0
+  }
+];
+
 export const DEFAULT_PROFILE = {
   id: 'profile_main',
-  business_name: 'Harrison Arbitrage LLC',
+  business_name: 'Harrison Hardscaping LLC',
   address: 'Glen Burnie, MD',
   estimator_name: 'Field Estimator',
-  phone: '',
+  phone: '443-991-9896',
   license_no: '',
   logo_base64: '',
   truck_capacity_yd3: 15,
@@ -126,6 +201,17 @@ export function openDB() {
       if (!db.objectStoreNames.contains('contractor_profile')) {
         db.createObjectStore('contractor_profile', { keyPath: 'id' });
       }
+
+      // v1.1 stores: Discrete yard item counts & editable unit catalog
+      if (!db.objectStoreNames.contains('item_counts')) {
+        const counts = db.createObjectStore('item_counts', { keyPath: 'id' });
+        counts.createIndex('by_jobsite', 'jobsite_id', { unique: false });
+        counts.createIndex('by_item', 'item_key', { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains('unit_catalog')) {
+        db.createObjectStore('unit_catalog', { keyPath: 'key' });
+      }
     };
 
     req.onsuccess = () => resolve(req.result);
@@ -153,7 +239,7 @@ function reqDone(req) {
 export async function initDatabase() {
   const db = await openDB();
 
-  // Seed materials_catalog if empty
+  // Seed materials_catalog if empty (or ensure Riprap exists on upgrade)
   const existingMaterials = await getAllMaterials();
   if (existingMaterials.length === 0) {
     const tx = db.transaction('materials_catalog', 'readwrite');
@@ -162,12 +248,32 @@ export async function initDatabase() {
       store.put(mat);
     }
     await txDone(tx);
+  } else if (!existingMaterials.some((m) => m.key === 'riprap_class1')) {
+    const riprap = DEFAULT_MATERIALS.find((m) => m.key === 'riprap_class1');
+    if (riprap) await saveMaterial(riprap);
   }
 
-  // Seed contractor_profile if missing
+  // Seed unit_catalog if empty
+  const existingUnits = await getAllUnitItems();
+  if (existingUnits.length === 0) {
+    const tx = db.transaction('unit_catalog', 'readwrite');
+    const store = tx.objectStore('unit_catalog');
+    for (const item of DEFAULT_UNIT_ITEMS) {
+      store.put(item);
+    }
+    await txDone(tx);
+  }
+
+  // Seed contractor_profile if missing, or auto-migrate v1.0/v1.1 default brand to Harrison Hardscaping LLC
   const profile = await getProfile();
   if (!profile) {
     await saveProfile(DEFAULT_PROFILE);
+  } else if (profile.business_name === 'Harrison Arbitrage LLC') {
+    await saveProfile({
+      ...profile,
+      business_name: 'Harrison Hardscaping LLC',
+      phone: profile.phone || '443-991-9896'
+    });
   }
 
   return db;
@@ -191,7 +297,7 @@ export async function saveProfile(profile) {
   return record;
 }
 
-/* ---------- Materials Catalog ---------- */
+/* ---------- Bulk Materials Catalog ---------- */
 
 export async function getAllMaterials() {
   const db = await openDB();
@@ -227,6 +333,44 @@ export async function deleteMaterial(key) {
   const db = await openDB();
   const tx = db.transaction('materials_catalog', 'readwrite');
   tx.objectStore('materials_catalog').delete(key);
+  await txDone(tx);
+}
+
+/* ---------- Discrete Yard Unit Catalog (v1.1) ---------- */
+
+export async function getAllUnitItems() {
+  const db = await openDB();
+  const tx = db.transaction('unit_catalog', 'readonly');
+  const list = await reqDone(tx.objectStore('unit_catalog').getAll());
+  return list.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export async function saveUnitItem(item) {
+  const db = await openDB();
+  const tx = db.transaction('unit_catalog', 'readwrite');
+  const key =
+    item.key ||
+    item.label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') ||
+    generateId('unit');
+  const record = {
+    key,
+    label: String(item.label || 'Custom Yard Item').trim(),
+    unit_type: String(item.unit_type || 'ea').trim(),
+    unit_length_ft: Math.max(0, Number(item.unit_length_ft) || 0),
+    unit_price: Math.max(0, Number(item.unit_price) || 0)
+  };
+  tx.objectStore('unit_catalog').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function deleteUnitItem(key) {
+  const db = await openDB();
+  const tx = db.transaction('unit_catalog', 'readwrite');
+  tx.objectStore('unit_catalog').delete(key);
   await txDone(tx);
 }
 
@@ -268,19 +412,21 @@ export async function saveJobsite(jobsite) {
 
 export async function deleteJobsite(id) {
   const db = await openDB();
-  const [scans, runs, pins] = await Promise.all([
+  const [scans, runs, pins, counts] = await Promise.all([
     getVolumeScansByJobsite(id),
     getSlopeRunsByJobsite(id),
-    getUtilityPinsByJobsite(id)
+    getUtilityPinsByJobsite(id),
+    getItemCountsByJobsite(id)
   ]);
   const tx = db.transaction(
-    ['jobsites', 'volume_scans', 'slope_runs', 'utility_pins'],
+    ['jobsites', 'volume_scans', 'slope_runs', 'utility_pins', 'item_counts'],
     'readwrite'
   );
   tx.objectStore('jobsites').delete(id);
   for (const s of scans) tx.objectStore('volume_scans').delete(s.id);
   for (const r of runs) tx.objectStore('slope_runs').delete(r.id);
   for (const p of pins) tx.objectStore('utility_pins').delete(p.id);
+  for (const c of counts) tx.objectStore('item_counts').delete(c.id);
   await txDone(tx);
 }
 
@@ -339,6 +485,59 @@ export async function deleteVolumeScan(id, jobsiteId) {
   const db = await openDB();
   const tx = db.transaction('volume_scans', 'readwrite');
   tx.objectStore('volume_scans').delete(id);
+  await txDone(tx);
+  await touchJobsite(jobsiteId);
+}
+
+/* ---------- Discrete Yard Item Counts (v1.1) ---------- */
+
+export async function getItemCountsByJobsite(jobsiteId) {
+  const db = await openDB();
+  const tx = db.transaction('item_counts', 'readonly');
+  const idx = tx.objectStore('item_counts').index('by_jobsite');
+  const list = await reqDone(idx.getAll(jobsiteId));
+  return list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+}
+
+export async function getAllItemCounts() {
+  const db = await openDB();
+  const tx = db.transaction('item_counts', 'readonly');
+  return reqDone(tx.objectStore('item_counts').getAll());
+}
+
+export async function saveItemCount(rec) {
+  const db = await openDB();
+  const count = Math.max(0, Math.round(Number(rec.count) || 0));
+  const unitLen = Math.max(0, Number(rec.unit_length_ft) || 0);
+  const unitPrice = Math.max(0, Number(rec.unit_price) || 0);
+  const record = {
+    id: rec.id || generateId('cnt'),
+    jobsite_id: rec.jobsite_id,
+    label: String(rec.label || rec.item_label || 'Yard Count').trim(),
+    item_key: rec.item_key || 'custom',
+    item_label: String(rec.item_label || 'Custom Item').trim(),
+    unit_type: String(rec.unit_type || 'ea').trim(),
+    unit_length_ft: unitLen,
+    count,
+    total_lf: Number((count * unitLen).toFixed(1)),
+    unit_price: unitPrice,
+    total_cost: Number((count * unitPrice).toFixed(2)),
+    notes: String(rec.notes || '').trim(),
+    photo_data: rec.photo_data || null,
+    markers: Array.isArray(rec.markers) ? rec.markers : [],
+    created_at: rec.created_at || new Date().toISOString()
+  };
+  const tx = db.transaction('item_counts', 'readwrite');
+  tx.objectStore('item_counts').put(record);
+  await txDone(tx);
+  await touchJobsite(record.jobsite_id);
+  return record;
+}
+
+export async function deleteItemCount(id, jobsiteId) {
+  const db = await openDB();
+  const tx = db.transaction('item_counts', 'readwrite');
+  tx.objectStore('item_counts').delete(id);
   await txDone(tx);
   await touchJobsite(jobsiteId);
 }
@@ -437,15 +636,25 @@ export async function deleteUtilityPin(id, jobsiteId) {
 /* ---------- Full JSON Backup, Restore & Demo Reset ---------- */
 
 export async function exportDatabaseJSON() {
-  const [jobsites, volume_scans, slope_runs, utility_pins, materials_catalog, profile] =
-    await Promise.all([
-      getAllJobsites(),
-      getAllVolumeScans(),
-      getAllSlopeRuns(),
-      getAllUtilityPins(),
-      getAllMaterials(),
-      getProfile()
-    ]);
+  const [
+    jobsites,
+    volume_scans,
+    item_counts,
+    slope_runs,
+    utility_pins,
+    materials_catalog,
+    unit_catalog,
+    profile
+  ] = await Promise.all([
+    getAllJobsites(),
+    getAllVolumeScans(),
+    getAllItemCounts(),
+    getAllSlopeRuns(),
+    getAllUtilityPins(),
+    getAllMaterials(),
+    getAllUnitItems(),
+    getProfile()
+  ]);
 
   return {
     app: 'GradeYard',
@@ -454,9 +663,11 @@ export async function exportDatabaseJSON() {
     data: {
       jobsites,
       volume_scans,
+      item_counts,
       slope_runs,
       utility_pins,
       materials_catalog,
+      unit_catalog,
       contractor_profile: profile ? [profile] : [DEFAULT_PROFILE]
     }
   };
@@ -470,9 +681,11 @@ export async function restoreDatabaseJSON(backup) {
   const storeNames = [
     'jobsites',
     'volume_scans',
+    'item_counts',
     'slope_runs',
     'utility_pins',
     'materials_catalog',
+    'unit_catalog',
     'contractor_profile'
   ];
   const tx = db.transaction(storeNames, 'readwrite');
@@ -498,16 +711,17 @@ export async function resetDemoData() {
     data: {
       contractor_profile: [DEFAULT_PROFILE],
       materials_catalog: DEFAULT_MATERIALS,
+      unit_catalog: DEFAULT_UNIT_ITEMS,
       jobsites: [
         {
           id: demoJobId,
-          name: 'Oak Ridge Driveway & Drainage',
+          name: 'Oak Ridge Civil & Utility Yard',
           client_name: 'M. Callahan',
           client_phone: '(410) 555-0192',
           address: '412 Oak Ridge Rd, Glen Burnie, MD',
           status: 'Active',
           centroid: { lat: 39.1626, lng: -76.6247, accuracy: 11.4 },
-          notes: 'Verify 1.5% swale fall away from garage apron; 4-in perf PVC French drain tying to daylight.',
+          notes: 'Verify 1.5% swale fall; inventory RCP laydown stack, steel T-posts, and 2" Sch 40 conduit sweeps.',
           created_at: now,
           updated_at: now
         }
@@ -516,37 +730,55 @@ export async function resetDemoData() {
         {
           id: 'demo_vol_01',
           jobsite_id: demoJobId,
-          label: 'Apron Base Pile (#57 Stone)',
+          label: 'Outfall Granite Riprap Pile',
           shape_type: 'cone',
-          dimensions: { d: 16, h: 5.5 },
-          material_key: 'crushed_stone_57',
-          material_label: '#57 Crushed Stone',
-          density_lbs_yd3: 2800,
+          dimensions: { d: 14, h: 4.5 },
+          material_key: 'riprap_class1',
+          material_label: 'Class I Granite Riprap',
+          density_lbs_yd3: 2600,
           swell_pct: 15,
-          raw_yd3: 13.65,
-          volume_yd3: 15.7,
-          tons: 21.98,
-          truckloads: 2,
-          cost_est: 923.16,
+          raw_yd3: 8.55,
+          volume_yd3: 9.84,
+          tons: 12.79,
+          truckloads: 1,
+          cost_est: 741.82,
           photo_blob_id: null,
+          created_at: now
+        }
+      ],
+      item_counts: [
+        {
+          id: 'demo_cnt_01',
+          jobsite_id: demoJobId,
+          label: 'North Laydown RCP Stack',
+          item_key: 'rcp_18_8ft',
+          item_label: '18" RCP Concrete Pipe (8 ft)',
+          unit_type: 'joint',
+          unit_length_ft: 8,
+          count: 34,
+          total_lf: 272.0,
+          unit_price: 265.0,
+          total_cost: 9010.0,
+          notes: 'Bell-and-spigot joints stacked 3 high',
+          photo_data: null,
+          markers: [],
           created_at: now
         },
         {
-          id: 'demo_vol_02',
+          id: 'demo_cnt_02',
           jobsite_id: demoJobId,
-          label: 'East French Drain Trench',
-          shape_type: 'trench',
-          dimensions: { l: 65, w_top: 1.5, w_bottom: 1.0, depth: 2.0 },
-          material_key: 'crushed_stone_57',
-          material_label: '#57 Crushed Stone',
-          density_lbs_yd3: 2800,
-          swell_pct: 10,
-          raw_yd3: 6.02,
-          volume_yd3: 6.62,
-          tons: 9.27,
-          truckloads: 1,
-          cost_est: 389.34,
-          photo_blob_id: null,
+          label: 'Trailer Bed Electrical Sweeps',
+          item_key: 'pvc_sch40_2_sweep',
+          item_label: '2" Sch 40 PVC Conduit Sweep',
+          unit_type: 'ea',
+          unit_length_ft: 0,
+          count: 6,
+          total_lf: 0,
+          unit_price: 24.0,
+          total_cost: 144.0,
+          notes: 'IPEX 2" Sch 40 rigid PVC 90-deg sweeps',
+          photo_data: null,
+          markers: [],
           created_at: now
         }
       ],
@@ -579,18 +811,6 @@ export async function resetDemoData() {
           coords: { lat: 39.16264, lng: -76.62465, accuracy: 12.0 },
           offset_ft: { eastFt: 14, northFt: 15 },
           notes: 'Cleanout tee installed 14 ft east of driveway edge.',
-          photo_data: null,
-          created_at: now
-        },
-        {
-          id: 'demo_pin_02',
-          jobsite_id: demoJobId,
-          utility_type: 'electric',
-          depth_in: 24,
-          conduit_spec: '1.5" Gray PVC Landscape Feed',
-          coords: { lat: 39.16258, lng: -76.62478, accuracy: 13.5 },
-          offset_ft: { eastFt: -22, northFt: -7 },
-          notes: 'Caution tape placed 12 in above conduit.',
           photo_data: null,
           created_at: now
         }

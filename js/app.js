@@ -1,6 +1,7 @@
 /**
- * GradeYard — Phase-1 Offline-First Mobile PWA Application Controller
- * Implements all 7 screens from HA_LLC-GradeYard_WebMVP_Spec_v1.
+ * GradeYard v1.2 — Offline-First Mobile PWA Application Controller (Harrison Hardscaping LLC)
+ * Implements all 7 Phase-1 screens + v1.1 Fixed 5-Gal Bucket Reticle
+ * and Photo Tap-to-Count Yard Material Inventory.
  */
 
 import {
@@ -10,20 +11,22 @@ import {
   getAllMaterials,
   saveMaterial,
   deleteMaterial,
+  getAllUnitItems,
+  saveUnitItem,
+  deleteUnitItem,
   getAllJobsites,
-  getJobsite,
   saveJobsite,
   deleteJobsite,
   getAllVolumeScans,
-  getVolumeScansByJobsite,
   saveVolumeScan,
   deleteVolumeScan,
+  getAllItemCounts,
+  saveItemCount,
+  deleteItemCount,
   getAllSlopeRuns,
-  getSlopeRunsByJobsite,
   saveSlopeRun,
   deleteSlopeRun,
   getAllUtilityPins,
-  getUtilityPinsByJobsite,
   saveUtilityPin,
   deleteUtilityPin,
   exportDatabaseJSON,
@@ -34,8 +37,6 @@ import {
 import {
   BUCKET_5GAL_HEIGHT_FT,
   calcMaterialEstimate,
-  calcCameraScalePxPerFt,
-  calcDimensionFtFromPx,
   angleToGradePct,
   angleToPitchInPerFt,
   formatPitchFraction,
@@ -61,14 +62,20 @@ import {
   shareOrDownloadPdf
 } from './pdf-export.js';
 
+/* Fixed 5-Gallon Bucket Reticle Constants (v1.1) */
+const BUCKET_RETICLE_HEIGHT_PCT = 24; // 24% of viewfinder height = 14.5 in (1.2083 ft)
+const BASELINE_FLOOR_Y_PCT = 88;      // Floor reference line at 88% from top (bottom: 12%)
+
 /* ==================== Application State ==================== */
 const state = {
   screen: 'jobs', // jobs | job-detail | volume | slope | pins | pdf-export | settings
   activeJobId: null,
   profile: null,
   materials: [],
+  unitItems: [],
   jobsites: [],
   allScans: [],
+  allCounts: [],
   allRuns: [],
   allPins: [],
 
@@ -76,7 +83,10 @@ const state = {
   searchQuery: '',
   statusFilter: 'All',
 
-  // Screen 3 Volume Estimator state
+  // Screen 3 Materials tab sub-mode: 'bulk' | 'count'
+  matTabMode: 'bulk',
+
+  // Screen 3A Bulk Volume Estimator state
   vol: {
     label: '',
     shapeType: 'cone',
@@ -98,14 +108,24 @@ const state = {
     priceUnit: 'ton',
     truckCapacity: 15,
     photoDataUrl: null,
-    // Camera overlay guide positions (0..100 % of stage height)
-    refTopPct: 55,
-    refBotPct: 82,
-    measTopPct: 18,
-    measBotPct: 82,
-    refHeightIn: 14.5,
+    // v1.1 Fixed Bucket Reticle + Single Target Line + Zoom
+    measTopPct: 36, // Single horizontal amber line (5%..86%)
+    cameraZoom: 1.0,
     cameraStream: null,
     cameraBgUrl: null
+  },
+
+  // Screen 3B Discrete Yard Item Counter state (v1.1)
+  cnt: {
+    label: '',
+    itemKey: 'rcp_18_8ft',
+    unitType: 'joint',
+    unitLengthFt: 8,
+    unitPrice: 265.0,
+    count: 0,
+    notes: '',
+    photoDataUrl: null,
+    markers: [] // [{ xPct, yPct, num }]
   },
 
   // Screen 4 Slope HUD state
@@ -119,7 +139,6 @@ const state = {
     rawDeg: 0,
     tareOffsetDeg: 0,
     wakeActive: false,
-    // Active run tracking
     runActive: false,
     runLabel: '',
     startPoint: null,
@@ -131,13 +150,13 @@ const state = {
 
   // Screen 5 Utility Pins state
   pins: {
-    selectedType: 'water',
-    selectedPinId: null
+    selectedType: 'water'
   },
 
   // Screen 6 PDF Export options
   pdfOpts: {
     includeVolumes: true,
+    includeCounts: true,
     includeSlopes: true,
     includePins: true,
     includePhotos: true
@@ -208,32 +227,81 @@ function stopCameraStream() {
   }
 }
 
+/**
+ * Renders numbered count markers directly onto a JPEG Data URL for permanent PDF/record storage.
+ */
+function burnMarkersOntoPhoto(dataUrl, markers) {
+  return new Promise((resolve) => {
+    if (!dataUrl || !markers || markers.length === 0) {
+      resolve(dataUrl || null);
+      return;
+    }
+    const img = new Image();
+    img.onerror = () => resolve(dataUrl);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+
+      const radius = Math.max(14, Math.round(Math.min(img.width, img.height) * 0.024));
+      ctx.font = `900 ${Math.round(radius * 1.15)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (const m of markers) {
+        const x = (m.xPct / 100) * img.width;
+        const y = (m.yPct / 100) * img.height;
+        ctx.fillStyle = '#c5a059';
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, Math.round(radius * 0.18));
+        ctx.strokeStyle = '#2b4c6f';
+        ctx.stroke();
+
+        ctx.fillStyle = '#0d0d0d';
+        ctx.fillText(String(m.num), x, y + 1);
+      }
+
+      resolve(canvas.toDataURL('image/jpeg', 0.78));
+    };
+    img.src = dataUrl;
+  });
+}
+
 /* ==================== Data Refresh ==================== */
 async function refreshData() {
-  const [profile, materials, jobsites, allScans, allRuns, allPins] =
+  const [profile, materials, unitItems, jobsites, allScans, allCounts, allRuns, allPins] =
     await Promise.all([
       getProfile(),
       getAllMaterials(),
+      getAllUnitItems(),
       getAllJobsites(),
       getAllVolumeScans(),
+      getAllItemCounts(),
       getAllSlopeRuns(),
       getAllUtilityPins()
     ]);
 
   state.profile = profile;
   state.materials = materials;
+  state.unitItems = unitItems;
   state.jobsites = jobsites;
   state.allScans = allScans;
+  state.allCounts = allCounts;
   state.allRuns = allRuns;
   state.allPins = allPins;
 
-  // Sync default truck capacity & material if first load
   if (state.profile) {
     state.vol.truckCapacity = Number(state.profile.truck_capacity_yd3) || 15;
   }
-  const currentMat = state.materials.find((m) => m.key === state.vol.materialKey);
-  if (!currentMat && state.materials.length > 0) {
+  if (!state.materials.some((m) => m.key === state.vol.materialKey) && state.materials.length > 0) {
     applyMaterialToVol(state.materials[0]);
+  }
+  if (!state.unitItems.some((u) => u.key === state.cnt.itemKey) && state.unitItems.length > 0) {
+    applyUnitItemToCounter(state.unitItems[0]);
   }
   updateHeader();
 }
@@ -245,6 +313,14 @@ function applyMaterialToVol(mat) {
   state.vol.swellPct = Number(mat.swell_pct) || 0;
   state.vol.unitPrice = Number(mat.unit_price) || 0;
   state.vol.priceUnit = mat.price_unit === 'yd3' ? 'yd3' : 'ton';
+}
+
+function applyUnitItemToCounter(item) {
+  if (!item) return;
+  state.cnt.itemKey = item.key;
+  state.cnt.unitType = item.unit_type || 'ea';
+  state.cnt.unitLengthFt = Number(item.unit_length_ft) || 0;
+  state.cnt.unitPrice = Number(item.unit_price) || 0;
 }
 
 function updateHeader() {
@@ -260,15 +336,14 @@ function updateHeader() {
   const titles = {
     jobs: 'GradeYard',
     'job-detail': 'Jobsite Details',
-    volume: 'Volume Estimator',
+    volume: state.matTabMode === 'count' ? 'Yard Item Counter' : 'Volume Estimator',
     slope: 'Slope & Drainage HUD',
     pins: 'Buried-Line Pins',
     'pdf-export': 'Branded PDF Export',
-    settings: 'Settings & Catalog'
+    settings: 'Settings & Catalogs'
   };
   if (titleEl) titleEl.textContent = titles[state.screen] || 'GradeYard';
 
-  // Sync bottom nav active tab
   const tabMap = {
     jobs: 'jobs',
     'job-detail': 'jobs',
@@ -300,6 +375,9 @@ function navigate(screen, opts = {}) {
   if (opts.jobId !== undefined) {
     state.activeJobId = opts.jobId;
   }
+  if (opts.matTabMode) {
+    state.matTabMode = opts.matTabMode;
+  }
   state.screen = screen;
   updateHeader();
   render();
@@ -319,7 +397,7 @@ function render() {
       renderJobDetail(main);
       break;
     case 'volume':
-      renderVolumeScreen(main);
+      renderMaterialsScreen(main);
       break;
     case 'slope':
       renderSlopeScreen(main);
@@ -364,9 +442,11 @@ function renderDashboard(main) {
       : filtered
           .map((job) => {
             const scans = state.allScans.filter((s) => s.jobsite_id === job.id);
+            const counts = state.allCounts.filter((c) => c.jobsite_id === job.id);
             const runs = state.allRuns.filter((r) => r.jobsite_id === job.id);
             const pins = state.allPins.filter((p) => p.jobsite_id === job.id);
             const totalYd3 = scans.reduce((acc, s) => acc + (Number(s.volume_yd3) || 0), 0);
+            const totalUnits = counts.reduce((acc, c) => acc + (Number(c.count) || 0), 0);
             const status = job.status || 'Active';
             const badgeCls =
               status === 'Active'
@@ -387,8 +467,9 @@ function renderDashboard(main) {
                   <span class="badge ${badgeCls}">${esc(status)}</span>
                 </div>
                 <div class="module-chips">
-                  <span class="chip">Vol: ${scans.length} (${totalYd3.toFixed(1)} yd&sup3;)</span>
-                  <span class="chip">Slope: ${runs.length} runs</span>
+                  <span class="chip">Vol: ${totalYd3.toFixed(1)} yd&sup3;</span>
+                  <span class="chip">Items: ${totalUnits}</span>
+                  <span class="chip">Slope: ${runs.length}</span>
                   <span class="chip">Pins: ${pins.length}</span>
                   <span class="chip" style="margin-left:auto;">${esc(fmtRelDate(job.updated_at))}</span>
                 </div>
@@ -398,14 +479,18 @@ function renderDashboard(main) {
           .join('');
 
   main.innerHTML = `
-    <div class="quick-actions-split">
+    <div class="btn-row-3" style="margin-bottom:14px;">
       <button type="button" class="quick-btn" id="btn-quick-slope">
-        <svg width="26" height="26"><use href="#ico-slope" /></svg>
-        <span>Quick Slope HUD</span>
+        <svg width="24" height="24"><use href="#ico-slope" /></svg>
+        <span>Slope HUD</span>
+      </button>
+      <button type="button" class="quick-btn amber" id="btn-quick-count">
+        <span style="font-size:1.3rem; font-weight:900;">#123</span>
+        <span>Item Counter</span>
       </button>
       <button type="button" class="quick-btn amber" id="btn-quick-volume">
-        <svg width="26" height="26"><use href="#ico-volume" /></svg>
-        <span>Quick Volume Scan</span>
+        <svg width="24" height="24"><use href="#ico-volume" /></svg>
+        <span>Bulk Volume</span>
       </button>
     </div>
 
@@ -440,8 +525,10 @@ function renderDashboard(main) {
 
   document.getElementById('btn-quick-slope').onclick = () =>
     navigate('slope', { jobId: null });
+  document.getElementById('btn-quick-count').onclick = () =>
+    navigate('volume', { jobId: null, matTabMode: 'count' });
   document.getElementById('btn-quick-volume').onclick = () =>
-    navigate('volume', { jobId: null });
+    navigate('volume', { jobId: null, matTabMode: 'bulk' });
   document.getElementById('btn-fab-new-job').onclick = openNewJobsiteModal;
 
   const emptyBtn = document.getElementById('btn-empty-new-job');
@@ -479,7 +566,7 @@ function openNewJobsiteModal() {
     <form id="new-job-form">
       <div class="field-group">
         <label for="nj-name">Jobsite Name *</label>
-        <input id="nj-name" class="input" required placeholder="e.g., Driveway Field Test" />
+        <input id="nj-name" class="input" required placeholder="e.g., Driveway & Yard Count" />
       </div>
       <div class="form-grid-2">
         <div class="field-group">
@@ -535,12 +622,17 @@ function renderJobDetail(main) {
   }
 
   const scans = state.allScans.filter((s) => s.jobsite_id === job.id);
+  const counts = state.allCounts.filter((c) => c.jobsite_id === job.id);
   const runs = state.allRuns.filter((r) => r.jobsite_id === job.id);
   const pins = state.allPins.filter((p) => p.jobsite_id === job.id);
 
   const totalYd3 = scans.reduce((a, s) => a + (Number(s.volume_yd3) || 0), 0);
   const totalTons = scans.reduce((a, s) => a + (Number(s.tons) || 0), 0);
-  const totalCost = scans.reduce((a, s) => a + (Number(s.cost_est) || 0), 0);
+  const totalVolCost = scans.reduce((a, s) => a + (Number(s.cost_est) || 0), 0);
+
+  const totalUnits = counts.reduce((a, c) => a + (Number(c.count) || 0), 0);
+  const totalLf = counts.reduce((a, c) => a + (Number(c.total_lf) || 0), 0);
+  const totalCountCost = counts.reduce((a, c) => a + (Number(c.total_cost) || 0), 0);
 
   const passCount = runs.filter((r) => r.status === 'PASS').length;
   const cautionCount = runs.filter((r) => r.status === 'CAUTION').length;
@@ -603,13 +695,25 @@ function renderJobDetail(main) {
 
     <p class="section-label">Field Modules</p>
 
+    <button type="button" class="module-nav-card" id="nav-mod-count">
+      <div>
+        <div class="module-nav-title">Yard Item Counter (Pipe, Posts, Conduit)</div>
+        <div class="module-nav-meta">
+          ${counts.length} tall${counts.length === 1 ? 'y' : 'ies'} &bull;
+          <strong>${totalUnits} units</strong>${totalLf > 0 ? ` &bull; ${totalLf.toFixed(0)} LF` : ''} &bull;
+          ${fmtMoney(totalCountCost)}
+        </div>
+      </div>
+      <span style="font-size:1.4rem; font-weight:900;">&rsaquo;</span>
+    </button>
+
     <button type="button" class="module-nav-card" id="nav-mod-volume">
       <div>
-        <div class="module-nav-title">Volume &amp; Materials</div>
+        <div class="module-nav-title">Bulk Volume &amp; Stockpiles</div>
         <div class="module-nav-meta">
           ${scans.length} scan${scans.length === 1 ? '' : 's'} &bull;
           <strong>${totalYd3.toFixed(1)} yd&sup3;</strong> &bull;
-          ${totalTons.toFixed(1)} tons &bull; ${fmtMoney(totalCost)}
+          ${totalTons.toFixed(1)} tons &bull; ${fmtMoney(totalVolCost)}
         </div>
       </div>
       <span style="font-size:1.4rem; font-weight:900;">&rsaquo;</span>
@@ -653,7 +757,7 @@ function renderJobDetail(main) {
     <div class="card">
       <div class="field-group" style="margin-bottom:4px;">
         <label for="jd-notes">Job Notes (Auto-saved to IndexedDB)</label>
-        <textarea id="jd-notes" class="textarea" placeholder="Drainage tie-ins, gate access codes, quarry ticket notes...">${esc(
+        <textarea id="jd-notes" class="textarea" placeholder="Drainage tie-ins, pipe stacks, gate codes, quarry ticket notes...">${esc(
           job.notes
         )}</textarea>
       </div>
@@ -671,7 +775,6 @@ function renderJobDetail(main) {
     </div>
   `;
 
-  // Auto-save jobsite fields
   let saveTimer = null;
   const persistJob = async () => {
     const updated = {
@@ -710,19 +813,17 @@ function renderJobDetail(main) {
       await saveJobsite(job);
       await refreshData();
       readout.textContent = `${fix.lat.toFixed(5)}, ${fix.lng.toFixed(5)} (±${fix.accuracy} ft)`;
-      if (fix.accuracy > GPS_ACCURACY_WARN_FT) {
-        showToast(`GPS locked (±${fix.accuracy} ft drift — verify with tape)`);
-      } else {
-        showToast(`GPS Centroid locked (±${fix.accuracy} ft)`);
-      }
+      showToast(`GPS Centroid locked (±${fix.accuracy} ft)`);
     } catch (err) {
       readout.textContent = `GPS error: ${err.message}`;
       showToast(err.message);
     }
   };
 
+  document.getElementById('nav-mod-count').onclick = () =>
+    navigate('volume', { jobId: job.id, matTabMode: 'count' });
   document.getElementById('nav-mod-volume').onclick = () =>
-    navigate('volume', { jobId: job.id });
+    navigate('volume', { jobId: job.id, matTabMode: 'bulk' });
   document.getElementById('nav-mod-slope').onclick = () =>
     navigate('slope', { jobId: job.id });
   document.getElementById('nav-mod-pins').onclick = () =>
@@ -731,7 +832,7 @@ function renderJobDetail(main) {
     navigate('pdf-export', { jobId: job.id });
 
   document.getElementById('btn-delete-job').onclick = async () => {
-    if (!confirm(`Delete "${job.name}" and all its scans, slope runs, and pins?`)) return;
+    if (!confirm(`Delete "${job.name}" and all its scans, counts, slope runs, and pins?`)) return;
     await deleteJobsite(job.id);
     await refreshData();
     showToast('Jobsite deleted');
@@ -740,9 +841,63 @@ function renderJobDetail(main) {
 }
 
 /* ==========================================================================
-   SCREEN 3: VOLUME & MATERIAL ESTIMATOR
+   SCREEN 3: MATERIALS (3A: BULK VOLUME + 3B: PHOTO TAP-TO-COUNT ITEM COUNTER)
    ========================================================================== */
-function renderVolumeScreen(main) {
+function renderMaterialsScreen(main) {
+  const modeBarHtml = `
+    <div class="card" style="padding:10px 14px;">
+      <div class="field-group" style="margin-bottom:10px;">
+        <label for="mat-job-select">Save Target Jobsite</label>
+        <select id="mat-job-select" class="select">
+          <option value="">Quick Spot-Check (Unsaved)</option>
+          ${state.jobsites
+            .map(
+              (j) =>
+                `<option value="${esc(j.id)}" ${
+                  j.id === state.activeJobId ? 'selected' : ''
+                }>${esc(j.name)}</option>`
+            )
+            .join('')}
+        </select>
+      </div>
+      <div class="segmented-2" style="margin-bottom:0;">
+        <button type="button" class="btn ${state.matTabMode === 'bulk' ? 'btn-primary' : ''}" data-mat-tab="bulk">
+          Bulk Volume (yd&sup3;)
+        </button>
+        <button type="button" class="btn ${state.matTabMode === 'count' ? 'btn-primary' : ''}" data-mat-tab="count">
+          Item Counter (# / LF)
+        </button>
+      </div>
+    </div>
+    <div id="mat-subview"></div>
+  `;
+
+  main.innerHTML = modeBarHtml;
+
+  document.getElementById('mat-job-select').onchange = (e) => {
+    state.activeJobId = e.target.value || null;
+    renderMaterialsScreen(main);
+  };
+
+  main.querySelectorAll('[data-mat-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.matTab !== 'bulk') stopCameraStream();
+      state.matTabMode = btn.dataset.matTab;
+      updateHeader();
+      renderMaterialsScreen(main);
+    };
+  });
+
+  const sub = document.getElementById('mat-subview');
+  if (state.matTabMode === 'count') {
+    renderItemCounterSubView(sub);
+  } else {
+    renderBulkVolumeSubView(sub);
+  }
+}
+
+/* ---------- 3A: Bulk Volume Estimator (with v1.1 Fixed 5-Gal Bucket Reticle) ---------- */
+function renderBulkVolumeSubView(container) {
   const v = state.vol;
   const est = calcMaterialEstimate({
     shapeType: v.shapeType,
@@ -833,40 +988,64 @@ function renderVolumeScreen(main) {
     }
   })();
 
+  const calcFixedBucketFt = (topPct) => {
+    const spanPct = Math.max(0, BASELINE_FLOOR_Y_PCT - topPct);
+    return (spanPct / BUCKET_RETICLE_HEIGHT_PCT) * BUCKET_5GAL_HEIGHT_FT;
+  };
+  const liveCamFt = calcFixedBucketFt(v.measTopPct);
+
   const cameraOverlayHtml =
     v.inputMode === 'camera'
       ? `
         <div class="card">
           <div class="card-title">
-            <span>Camera Scale Overlay (5-Gal Bucket = 14.5 in)</span>
+            <span>Fixed 5-Gal Bucket Reticle (14.5" Locked)</span>
           </div>
+          <p class="muted" style="margin:0 0 10px;">
+            Walk forward/back (or zoom) until the real 5-gal bucket matches the green bucket icon, then <strong>tap the pile peak</strong> or use the slider below.
+          </p>
+
           <div class="camera-stage" id="camera-stage">
-            <video id="camera-video" autoplay playsinline muted></video>
+            <video id="camera-video" autoplay playsinline muted style="transform:scale(${v.cameraZoom}); transform-origin:center bottom;"></video>
             ${
               v.cameraBgUrl
-                ? `<img class="camera-bg" src="${v.cameraBgUrl}" alt="Reference pile photo" />`
+                ? `<img class="camera-bg" id="camera-bg-img" src="${v.cameraBgUrl}" alt="Reference pile photo" style="transform:scale(${v.cameraZoom}); transform-origin:center bottom;" />`
                 : ''
             }
             <div class="camera-placeholder" id="camera-placeholder" ${
               v.cameraBgUrl || v.cameraStream ? 'style="display:none;"' : ''
             }>
-              <strong>Place a 5-gallon bucket (14.5") next to pile.</strong>
-              <span style="margin-top:6px;">Start rear camera or load a pile photo, then drag the green bars to the bucket and amber bars to the pile.</span>
+              <strong>Fixed 5-Gallon Bucket Scale</strong>
+              <span style="margin-top:6px;">Start Rear Camera or Use Photo, align the real bucket to the green icon, then tap the top of the pile.</span>
             </div>
-            <div class="bucket-badge" id="camera-scale-readout">Scale: ready</div>
 
-            <div class="guide-bar ref" data-guide="refTopPct" style="top:${v.refTopPct}%">
-              <span class="guide-tag">BUCKET TOP</span>
+            <div class="bucket-badge" id="camera-scale-readout">
+              Measured: ${liveCamFt.toFixed(2)} ft (Zoom ${v.cameraZoom.toFixed(1)}x)
             </div>
-            <div class="guide-bar ref" data-guide="refBotPct" style="top:${v.refBotPct}%">
-              <span class="guide-tag">BUCKET BASE</span>
+
+            <!-- Fixed-Size 5-Gallon Bucket SVG Silhouette (24% height = 14.5 in) -->
+            <div class="bucket-reticle" aria-hidden="true">
+              <svg><use href="#ico-bucket" /></svg>
+              <span class="bucket-reticle-tag">5-GAL (14.5")</span>
             </div>
-            <div class="guide-bar meas" data-guide="measTopPct" style="top:${v.measTopPct}%">
-              <span class="guide-tag">PILE TOP</span>
+
+            <!-- Fixed Ground Baseline -->
+            <div class="baseline-floor"></div>
+
+            <!-- Single Amber Target Measurement Line -->
+            <div class="single-meas-line" id="single-meas-line" style="top:${v.measTopPct}%;">
+              <span class="single-meas-tag" id="single-meas-tag">${liveCamFt.toFixed(2)} ft</span>
             </div>
-            <div class="guide-bar meas" data-guide="measBotPct" style="top:${v.measBotPct}%">
-              <span class="guide-tag">PILE BASE</span>
-            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="cam-meas-slider">Target Height Line: <strong id="cam-meas-lbl">${liveCamFt.toFixed(2)} ft</strong></label>
+            <input id="cam-meas-slider" type="range" min="4" max="86" step="0.5" value="${v.measTopPct}" style="width:100%; height:44px;" />
+          </div>
+
+          <div class="field-group">
+            <label for="cam-zoom-slider">Camera Zoom: <strong id="cam-zoom-lbl">${v.cameraZoom.toFixed(1)}x</strong> (optional — or walk closer/farther)</label>
+            <input id="cam-zoom-slider" type="range" min="1" max="3" step="0.1" value="${v.cameraZoom}" style="width:100%; height:44px;" />
           </div>
 
           <div class="btn-row" style="margin-bottom:10px;">
@@ -878,36 +1057,18 @@ function renderVolumeScreen(main) {
           </div>
 
           <div class="btn-row">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-apply-cam-h">
-              Apply to Height / Depth
+            <button type="button" class="btn btn-primary btn-field" id="btn-apply-cam-h">
+              Set Height / Depth
             </button>
-            <button type="button" class="btn btn-sm" id="btn-apply-cam-d">
-              Apply to Diameter / Width
+            <button type="button" class="btn btn-field" id="btn-apply-cam-d">
+              Set Diameter / Width
             </button>
           </div>
         </div>
       `
       : '';
 
-  main.innerHTML = `
-    <div class="card" style="padding:10px 14px;">
-      <div class="field-group" style="margin:0;">
-        <label for="vol-job-select">Save Target Jobsite</label>
-        <select id="vol-job-select" class="select">
-          <option value="">Quick Spot-Check (Unsaved)</option>
-          ${state.jobsites
-            .map(
-              (j) =>
-                `<option value="${esc(j.id)}" ${
-                  j.id === state.activeJobId ? 'selected' : ''
-                }>${esc(j.name)}</option>`
-            )
-            .join('')}
-        </select>
-      </div>
-    </div>
-
-    <!-- Geometry Selector -->
+  container.innerHTML = `
     <div class="segmented-4" role="radiogroup" aria-label="Stockpile geometry">
       ${[
         ['cone', 'Cone', '#ico-cone'],
@@ -925,13 +1086,12 @@ function renderVolumeScreen(main) {
         .join('')}
     </div>
 
-    <!-- Input Mode Toggle -->
     <div class="segmented-2">
       <button type="button" class="btn ${v.inputMode === 'manual' ? 'btn-dark' : ''}" data-vol-mode="manual">
         Tape Measure (Manual)
       </button>
       <button type="button" class="btn ${v.inputMode === 'camera' ? 'btn-dark' : ''}" data-vol-mode="camera">
-        Camera Scale Overlay
+        5-Gal Bucket Camera
       </button>
     </div>
 
@@ -940,14 +1100,13 @@ function renderVolumeScreen(main) {
     <div class="card">
       <div class="field-group">
         <label for="vol-label">Scan Label</label>
-        <input id="vol-label" class="input" placeholder="e.g., North #57 Stockpile" value="${esc(v.label)}" />
+        <input id="vol-label" class="input" placeholder="e.g., Outfall Riprap Pile" value="${esc(v.label)}" />
       </div>
       ${dimFieldsHtml}
     </div>
 
-    <!-- Material Parameters Drawer -->
     <div class="card">
-      <div class="card-title">Material Parameters</div>
+      <div class="card-title">Bulk Material Parameters</div>
       <div class="field-group">
         <label for="vol-material">Loose Material Catalog</label>
         <select id="vol-material" class="select">
@@ -990,7 +1149,6 @@ function renderVolumeScreen(main) {
       </div>
     </div>
 
-    <!-- Sticky 4-Readout Summary Grid -->
     <div class="sticky-summary-grid" id="vol-live-summary">
       <div class="readout-cell">
         <div class="readout-label">Raw / Adj. Volume</div>
@@ -1017,7 +1175,7 @@ function renderVolumeScreen(main) {
     ${
       activeJob && jobScans.length > 0
         ? `<div class="card" style="margin-top:14px;">
-             <div class="card-title">Saved Volume Scans (${jobScans.length})</div>
+             <div class="card-title">Saved Bulk Scans (${jobScans.length})</div>
              ${jobScans
                .map(
                  (s) => `
@@ -1056,24 +1214,19 @@ function renderVolumeScreen(main) {
     return res;
   };
 
-  document.getElementById('vol-job-select').onchange = (e) => {
-    state.activeJobId = e.target.value || null;
-    renderVolumeScreen(main);
-  };
-
-  main.querySelectorAll('[data-shape]').forEach((btn) => {
+  container.querySelectorAll('[data-shape]').forEach((btn) => {
     btn.onclick = () => {
       v.shapeType = btn.dataset.shape;
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     };
   });
 
-  main.querySelectorAll('[data-vol-mode]').forEach((btn) => {
+  container.querySelectorAll('[data-vol-mode]').forEach((btn) => {
     btn.onclick = () => {
       const next = btn.dataset.volMode;
       if (next !== 'camera') stopCameraStream();
       v.inputMode = next;
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     };
   });
 
@@ -1081,7 +1234,7 @@ function renderVolumeScreen(main) {
     v.label = e.target.value;
   };
 
-  main.querySelectorAll('[data-dim]').forEach((inp) => {
+  container.querySelectorAll('[data-dim]').forEach((inp) => {
     inp.oninput = (e) => {
       v.dimensions[inp.dataset.dim] = Number(e.target.value) || 0;
       updateVolumeReadouts();
@@ -1092,7 +1245,7 @@ function renderVolumeScreen(main) {
     const mat = state.materials.find((m) => m.key === e.target.value);
     if (mat) {
       applyMaterialToVol(mat);
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     }
   };
 
@@ -1120,15 +1273,14 @@ function renderVolumeScreen(main) {
       const compressed = await compressImageFile(file, 1600, 0.75);
       v.photoDataUrl = compressed.dataUrl;
       showToast(`Photo attached (${compressed.sizeKB} KB JPEG)`);
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     } catch (err) {
       showToast(err.message);
     }
   };
 
-  // Camera scale overlay interactions
   if (v.inputMode === 'camera') {
-    wireCameraOverlay(main, v);
+    wireFixedBucketCamera(container, v, calcFixedBucketFt);
   }
 
   document.getElementById('btn-save-scan').onclick = async () => {
@@ -1158,70 +1310,83 @@ function renderVolumeScreen(main) {
     v.photoDataUrl = null;
     await refreshData();
     showToast('Volume scan saved to jobsite');
-    renderVolumeScreen(main);
+    renderBulkVolumeSubView(container);
   };
 
-  main.querySelectorAll('[data-del-scan]').forEach((btn) => {
+  container.querySelectorAll('[data-del-scan]').forEach((btn) => {
     btn.onclick = async () => {
       await deleteVolumeScan(btn.dataset.delScan, state.activeJobId);
       await refreshData();
       showToast('Scan deleted');
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     };
   });
 }
 
-function wireCameraOverlay(main, v) {
+function wireFixedBucketCamera(container, v, calcFixedBucketFt) {
   const stage = document.getElementById('camera-stage');
   const video = document.getElementById('camera-video');
-  const readout = document.getElementById('camera-scale-readout');
+  const bgImg = document.getElementById('camera-bg-img');
+  const measLine = document.getElementById('single-meas-line');
+  const measTag = document.getElementById('single-meas-tag');
+  const badge = document.getElementById('camera-scale-readout');
+  const measSlider = document.getElementById('cam-meas-slider');
+  const measLbl = document.getElementById('cam-meas-lbl');
+  const zoomSlider = document.getElementById('cam-zoom-slider');
+  const zoomLbl = document.getElementById('cam-zoom-lbl');
   if (!stage) return;
 
   if (v.cameraStream && video) {
     video.srcObject = v.cameraStream;
   }
 
-  const computeMeasuredFt = () => {
-    const stageH = stage.clientHeight || 320;
-    const refPx1 = (v.refTopPct / 100) * stageH;
-    const refPx2 = (v.refBotPct / 100) * stageH;
-    const measPx1 = (v.measTopPct / 100) * stageH;
-    const measPx2 = (v.measBotPct / 100) * stageH;
-    const pxPerFt = calcCameraScalePxPerFt(0, refPx1, 0, refPx2, BUCKET_5GAL_HEIGHT_FT);
-    const measFt = calcDimensionFtFromPx(measPx2 - measPx1, pxPerFt);
-    if (readout) {
-      readout.textContent =
-        pxPerFt > 0
-          ? `5-Gal Ref: ${pxPerFt.toFixed(1)} px/ft | Target: ${measFt.toFixed(2)} ft`
-          : 'Adjust green bucket bars';
+  const syncLine = () => {
+    const ft = calcFixedBucketFt(v.measTopPct);
+    if (measLine) measLine.style.top = `${v.measTopPct}%`;
+    if (measTag) measTag.textContent = `${ft.toFixed(2)} ft`;
+    if (measLbl) measLbl.textContent = `${ft.toFixed(2)} ft`;
+    if (measSlider) measSlider.value = String(v.measTopPct);
+    if (badge) {
+      badge.textContent = `Measured: ${ft.toFixed(2)} ft (Zoom ${v.cameraZoom.toFixed(1)}x)`;
     }
-    return measFt;
+    return ft;
   };
 
-  computeMeasuredFt();
-
-  let activeGuide = null;
-  stage.querySelectorAll('.guide-bar').forEach((bar) => {
-    bar.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      activeGuide = bar.dataset.guide;
-      bar.setPointerCapture(e.pointerId);
-    });
-    bar.addEventListener('pointermove', (e) => {
-      if (activeGuide !== bar.dataset.guide) return;
-      const rect = stage.getBoundingClientRect();
-      const pct = Math.max(4, Math.min(96, ((e.clientY - rect.top) / rect.height) * 100));
-      v[activeGuide] = pct;
-      bar.style.top = `${pct}%`;
-      computeMeasuredFt();
-    });
-    bar.addEventListener('pointerup', () => {
-      activeGuide = null;
-    });
-    bar.addEventListener('pointercancel', () => {
-      activeGuide = null;
-    });
+  // Tap directly anywhere on viewfinder to move the single amber measurement line
+  stage.addEventListener('pointerdown', (e) => {
+    const rect = stage.getBoundingClientRect();
+    const pct = Math.max(4, Math.min(86, ((e.clientY - rect.top) / rect.height) * 100));
+    v.measTopPct = Number(pct.toFixed(1));
+    syncLine();
   });
+
+  if (measSlider) {
+    measSlider.oninput = (e) => {
+      v.measTopPct = Number(e.target.value);
+      syncLine();
+    };
+  }
+
+  if (zoomSlider) {
+    zoomSlider.oninput = (e) => {
+      v.cameraZoom = Number(e.target.value);
+      if (zoomLbl) zoomLbl.textContent = `${v.cameraZoom.toFixed(1)}x`;
+      if (video) video.style.transform = `scale(${v.cameraZoom})`;
+      if (bgImg) bgImg.style.transform = `scale(${v.cameraZoom})`;
+      // Also apply native hardware camera zoom if track supports it
+      if (v.cameraStream) {
+        const track = v.cameraStream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          const caps = track.getCapabilities();
+          if (caps && caps.zoom) {
+            const clamped = Math.max(caps.zoom.min, Math.min(caps.zoom.max, v.cameraZoom));
+            track.applyConstraints({ advanced: [{ zoom: clamped }] }).catch(() => {});
+          }
+        }
+      }
+      syncLine();
+    };
+  }
 
   document.getElementById('btn-start-cam').onclick = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1239,7 +1404,7 @@ function wireCameraOverlay(main, v) {
       video.srcObject = stream;
       const ph = document.getElementById('camera-placeholder');
       if (ph) ph.style.display = 'none';
-      showToast('Rear camera active — align green bars to 5-gal bucket');
+      showToast('Rear camera active — match real bucket to green icon');
     } catch (err) {
       showToast(`Camera error: ${err.message || err}`);
     }
@@ -1253,28 +1418,309 @@ function wireCameraOverlay(main, v) {
       const comp = await compressImageFile(file, 1600, 0.75);
       v.cameraBgUrl = comp.dataUrl;
       v.photoDataUrl = comp.dataUrl;
-      renderVolumeScreen(main);
+      renderBulkVolumeSubView(container);
     } catch (err) {
       showToast(err.message);
     }
   };
 
   document.getElementById('btn-apply-cam-h').onclick = () => {
-    const ft = Number(computeMeasuredFt().toFixed(2));
+    const ft = Number(syncLine().toFixed(2));
     if (v.shapeType === 'trench') v.dimensions.depth = ft;
     else v.dimensions.h = ft;
-    showToast(`Applied ${ft} ft to Height/Depth`);
-    renderVolumeScreen(main);
+    showToast(`Applied ${ft} ft to Height / Depth`);
+    renderBulkVolumeSubView(container);
   };
 
   document.getElementById('btn-apply-cam-d').onclick = () => {
-    const ft = Number(computeMeasuredFt().toFixed(2));
+    const ft = Number(syncLine().toFixed(2));
     if (v.shapeType === 'cone') v.dimensions.d = ft;
     else if (v.shapeType === 'frustum') v.dimensions.d_bottom = ft;
     else v.dimensions.w_top = ft;
-    showToast(`Applied ${ft} ft to Diameter/Width`);
-    renderVolumeScreen(main);
+    showToast(`Applied ${ft} ft to Diameter / Width`);
+    renderBulkVolumeSubView(container);
   };
+}
+
+/* ---------- 3B: Photo Tap-to-Count Yard Item Counter (v1.1) ---------- */
+function renderItemCounterSubView(container) {
+  const c = state.cnt;
+  const activeJob = state.jobsites.find((j) => j.id === state.activeJobId);
+  const jobCounts = activeJob
+    ? state.allCounts.filter((item) => item.jobsite_id === activeJob.id)
+    : [];
+
+  const totalLf = c.count * (Number(c.unitLengthFt) || 0);
+  const totalCost = c.count * (Number(c.unitPrice) || 0);
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-title">Photo Tap-to-Count (Pipes, Posts, Conduit)</div>
+      <p class="muted" style="margin:0 0 10px;">
+        Snap a photo of a pipe stack, T-post bundle, or conduit sweeps, then <strong>tap each item</strong> to drop a numbered dot — or use the big <strong>+1 / -1</strong> buttons below.
+      </p>
+
+      <div class="count-stage" id="count-stage">
+        ${
+          c.photoDataUrl
+            ? `<img id="count-photo-img" src="${c.photoDataUrl}" alt="Yard item stack" />`
+            : `<div class="camera-placeholder">
+                 <strong>No Photo Loaded Yet</strong>
+                 <span style="margin-top:6px;">Tap "Take / Load Stack Photo" below to enable tap-to-count dot markers, or count directly with +1 / -1.</span>
+               </div>`
+        }
+        ${c.markers
+          .map(
+            (m) =>
+              `<div class="count-marker" style="left:${m.xPct}%; top:${m.yPct}%;">${m.num}</div>`
+          )
+          .join('')}
+      </div>
+
+      <div class="btn-row" style="margin-bottom:12px;">
+        <label class="btn btn-dark btn-field" style="margin:0;">
+          ${c.photoDataUrl ? 'Change Stack Photo' : 'Take / Load Photo'}
+          <input id="cnt-photo-input" type="file" accept="image/*" capture="environment" hidden />
+        </label>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="btn-undo-dot" ${
+            c.markers.length === 0 ? 'disabled' : ''
+          }>Undo Dot</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-clear-dots" ${
+            c.markers.length === 0 && c.count === 0 ? 'disabled' : ''
+          }>Reset</button>
+        </div>
+      </div>
+
+      <!-- Gloves-On Big Tally Controls -->
+      <div class="tally-big-bar">
+        <button type="button" class="btn btn-danger-solid btn-field" id="btn-cnt-minus">-1</button>
+        <div class="tally-big-num" id="cnt-big-display">${c.count}</div>
+        <button type="button" class="btn btn-pass btn-field" id="btn-cnt-plus">+1</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Item Specification</div>
+      <div class="field-group">
+        <label for="cnt-item-select">Yard Unit Catalog</label>
+        <select id="cnt-item-select" class="select">
+          ${state.unitItems
+            .map(
+              (u) =>
+                `<option value="${esc(u.key)}" ${
+                  u.key === c.itemKey ? 'selected' : ''
+                }>${esc(u.label)} ($${Number(u.unit_price).toFixed(2)}/${esc(u.unit_type)})</option>`
+            )
+            .join('')}
+        </select>
+      </div>
+      <div class="field-group">
+        <label for="cnt-label">Stack / Location Label</label>
+        <input id="cnt-label" class="input" placeholder="e.g., North Laydown RCP Stack" value="${esc(c.label)}" />
+      </div>
+      <div class="btn-row-3">
+        <div class="field-group">
+          <label for="cnt-unit-type">Unit</label>
+          <input id="cnt-unit-type" class="input" value="${esc(c.unitType)}" />
+        </div>
+        <div class="field-group">
+          <label for="cnt-unit-len">Len/Unit (ft)</label>
+          <input id="cnt-unit-len" class="input" type="number" step="0.5" min="0" value="${c.unitLengthFt}" />
+        </div>
+        <div class="field-group">
+          <label for="cnt-unit-price">Price ($)</label>
+          <input id="cnt-unit-price" class="input" type="number" step="0.5" min="0" value="${c.unitPrice}" />
+        </div>
+      </div>
+      <div class="field-group" style="margin-bottom:0;">
+        <label for="cnt-notes">Notes (optional)</label>
+        <input id="cnt-notes" class="input" placeholder="e.g., 3 rows high, good condition" value="${esc(c.notes)}" />
+      </div>
+    </div>
+
+    <div class="sticky-summary-grid">
+      <div class="readout-cell">
+        <div class="readout-label">Counted Qty</div>
+        <div class="readout-val" id="cnt-out-qty">${c.count} ${esc(c.unitType)}</div>
+      </div>
+      <div class="readout-cell">
+        <div class="readout-label">Total Linear Feet</div>
+        <div class="readout-val" id="cnt-out-lf">${totalLf > 0 ? `${totalLf.toFixed(1)} ft` : 'N/A'}</div>
+      </div>
+      <div class="readout-cell">
+        <div class="readout-label">Unit Price</div>
+        <div class="readout-val" id="cnt-out-unit">${fmtMoney(c.unitPrice)}</div>
+      </div>
+      <div class="readout-cell">
+        <div class="readout-label">Est. Total Value</div>
+        <div class="readout-val amber" id="cnt-out-cost">${fmtMoney(totalCost)}</div>
+      </div>
+    </div>
+
+    <button type="button" class="btn btn-primary btn-field btn-block" id="btn-save-count">
+      ${activeJob ? `Save Item Count to "${esc(activeJob.name)}"` : 'Save Count (Select a Jobsite Above)'}
+    </button>
+
+    ${
+      activeJob && jobCounts.length > 0
+        ? `<div class="card" style="margin-top:14px;">
+             <div class="card-title">Saved Yard Item Counts (${jobCounts.length})</div>
+             ${jobCounts
+               .map(
+                 (item) => `
+                 <div class="record-row">
+                   <div style="display:flex; gap:10px; align-items:flex-start;">
+                     ${
+                       item.photo_data
+                         ? `<img src="${item.photo_data}" alt="Counted stack" style="width:58px; height:58px; object-fit:cover; border-radius:8px; border:1.5px solid #9CA3AF; flex-shrink:0;" />`
+                         : ''
+                     }
+                     <div>
+                       <strong>${esc(item.label)}</strong><br />
+                       <span class="muted">${esc(item.item_label)} &bull; <strong>${item.count} ${esc(
+                         item.unit_type
+                       )}</strong>${item.total_lf > 0 ? ` (${item.total_lf} LF)` : ''} &bull; ${fmtMoney(
+                         item.total_cost
+                       )}</span>
+                     </div>
+                   </div>
+                   <button type="button" class="btn btn-danger btn-sm" data-del-count="${esc(item.id)}">Del</button>
+                 </div>`
+               )
+               .join('')}
+           </div>`
+        : ''
+    }
+  `;
+
+  const syncCountSummary = () => {
+    const lf = c.count * (Number(c.unitLengthFt) || 0);
+    const cost = c.count * (Number(c.unitPrice) || 0);
+    document.getElementById('cnt-big-display').textContent = String(c.count);
+    document.getElementById('cnt-out-qty').textContent = `${c.count} ${c.unitType}`;
+    document.getElementById('cnt-out-lf').textContent = lf > 0 ? `${lf.toFixed(1)} ft` : 'N/A';
+    document.getElementById('cnt-out-unit').textContent = fmtMoney(c.unitPrice);
+    document.getElementById('cnt-out-cost').textContent = fmtMoney(cost);
+  };
+
+  // Photo Tap-to-Count interaction
+  const imgEl = document.getElementById('count-photo-img');
+  if (imgEl) {
+    imgEl.addEventListener('click', (e) => {
+      const rect = imgEl.getBoundingClientRect();
+      const xPct = Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(2));
+      const yPct = Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(2));
+      c.count += 1;
+      c.markers.push({ xPct, yPct, num: c.count });
+      renderItemCounterSubView(container);
+    });
+  }
+
+  document.getElementById('cnt-photo-input').onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const comp = await compressImageFile(file, 1600, 0.78);
+      c.photoDataUrl = comp.dataUrl;
+      c.markers = [];
+      c.count = 0;
+      showToast(`Stack photo loaded (${comp.sizeKB} KB) — tap each item to count`);
+      renderItemCounterSubView(container);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  document.getElementById('btn-undo-dot').onclick = () => {
+    if (c.markers.length > 0) {
+      c.markers.pop();
+      c.count = Math.max(0, c.count - 1);
+      renderItemCounterSubView(container);
+    }
+  };
+
+  document.getElementById('btn-clear-dots').onclick = () => {
+    c.markers = [];
+    c.count = 0;
+    renderItemCounterSubView(container);
+  };
+
+  document.getElementById('btn-cnt-plus').onclick = () => {
+    c.count += 1;
+    syncCountSummary();
+  };
+
+  document.getElementById('btn-cnt-minus').onclick = () => {
+    c.count = Math.max(0, c.count - 1);
+    syncCountSummary();
+  };
+
+  document.getElementById('cnt-item-select').onchange = (e) => {
+    const item = state.unitItems.find((u) => u.key === e.target.value);
+    if (item) {
+      applyUnitItemToCounter(item);
+      renderItemCounterSubView(container);
+    }
+  };
+
+  document.getElementById('cnt-label').oninput = (e) => {
+    c.label = e.target.value;
+  };
+  document.getElementById('cnt-unit-type').oninput = (e) => {
+    c.unitType = e.target.value || 'ea';
+    syncCountSummary();
+  };
+  document.getElementById('cnt-unit-len').oninput = (e) => {
+    c.unitLengthFt = Math.max(0, Number(e.target.value) || 0);
+    syncCountSummary();
+  };
+  document.getElementById('cnt-unit-price').oninput = (e) => {
+    c.unitPrice = Math.max(0, Number(e.target.value) || 0);
+    syncCountSummary();
+  };
+  document.getElementById('cnt-notes').oninput = (e) => {
+    c.notes = e.target.value;
+  };
+
+  document.getElementById('btn-save-count').onclick = async () => {
+    if (!state.activeJobId) {
+      showToast('Select a target jobsite first to save this count.');
+      return;
+    }
+    const item = state.unitItems.find((u) => u.key === c.itemKey);
+    const annotatedPhoto = await burnMarkersOntoPhoto(c.photoDataUrl, c.markers);
+    await saveItemCount({
+      jobsite_id: state.activeJobId,
+      label: c.label || (item ? item.label : 'Yard Count'),
+      item_key: c.itemKey,
+      item_label: item ? item.label : c.itemKey,
+      unit_type: c.unitType,
+      unit_length_ft: c.unitLengthFt,
+      count: c.count,
+      unit_price: c.unitPrice,
+      notes: c.notes,
+      photo_data: annotatedPhoto,
+      markers: [...c.markers]
+    });
+    c.label = '';
+    c.notes = '';
+    c.count = 0;
+    c.markers = [];
+    c.photoDataUrl = null;
+    await refreshData();
+    showToast('Yard item count saved to jobsite');
+    renderItemCounterSubView(container);
+  };
+
+  container.querySelectorAll('[data-del-count]').forEach((btn) => {
+    btn.onclick = async () => {
+      await deleteItemCount(btn.dataset.delCount, state.activeJobId);
+      await refreshData();
+      showToast('Item count deleted');
+      renderItemCounterSubView(container);
+    };
+  });
 }
 
 /* ==========================================================================
@@ -1319,7 +1765,6 @@ function renderSlopeScreen(main) {
       </div>
     </div>
 
-    <!-- Permission & Calibration Bar -->
     <div class="card">
       <button type="button" class="btn btn-primary btn-field btn-block" id="btn-enable-imu" style="margin-bottom:10px;">
         ${s.sensorState === 'active' ? 'Motion Sensors Active (Live IMU)' : 'Enable Motion Sensors (iOS / Android)'}
@@ -1351,7 +1796,6 @@ function renderSlopeScreen(main) {
       }
     </div>
 
-    <!-- Primary 64px HUD -->
     <div class="slope-hud-panel">
       <div class="slope-grade-primary" id="hud-grade-pct">${Math.abs(gradePct).toFixed(1)}%</div>
       <div class="slope-grade-unit">GRADE (EMA &alpha;=0.15)</div>
@@ -1367,13 +1811,11 @@ function renderSlopeScreen(main) {
       </div>
     </div>
 
-    <!-- Dynamic Status Banner -->
     <div class="status-banner ${band.status}" id="hud-status-banner">
       <div id="hud-status-label">${esc(band.label)}</div>
       <div class="status-banner-sub" id="hud-status-detail">${esc(band.detail)}</div>
     </div>
 
-    <!-- Drainage Flow Visualizer -->
     <div class="card">
       <div class="section-label">Drainage Flow Visualizer</div>
       <div class="bubble-track">
@@ -1387,7 +1829,6 @@ function renderSlopeScreen(main) {
       </div>
     </div>
 
-    <!-- Run Tracking Container -->
     <div class="card">
       <div class="card-title">
         <span>Grading Run Tracker</span>
@@ -1473,7 +1914,6 @@ function renderSlopeScreen(main) {
     renderSlopeScreen(main);
   };
 
-  // Synchronous iOS requestPermission() directly inside click handler
   document.getElementById('btn-enable-imu').onclick = () => {
     slopeController.enable();
   };
@@ -1625,14 +2065,11 @@ function updateLiveSlopeDom() {
   if (pitchEl) pitchEl.textContent = formatPitchFraction(pitchInFt);
   if (angleEl) angleEl.textContent = `${s.smoothDeg.toFixed(2)}°`;
 
-  if (bannerEl) {
-    bannerEl.className = `status-banner ${band.status}`;
-  }
+  if (bannerEl) bannerEl.className = `status-banner ${band.status}`;
   if (labelEl) labelEl.textContent = band.label;
   if (detailEl) detailEl.textContent = band.detail;
 
   if (bubbleEl) {
-    // Clamp +/- 5 deg to 8%..92% of track
     const norm = Math.max(-1, Math.min(1, s.smoothDeg / 5));
     const leftPct = 50 + norm * 42;
     bubbleEl.style.left = `${leftPct}%`;
@@ -1756,7 +2193,6 @@ function drawSchematicPlot(job, pins) {
   const w = canvas.width;
   const h = canvas.height;
 
-  // High-contrast daylight engineering grid
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, w, h);
 
@@ -1775,7 +2211,6 @@ function drawSchematicPlot(job, pins) {
     ctx.stroke();
   }
 
-  // Center crosshairs (Jobsite Centroid)
   const cx = w / 2;
   const cy = h / 2;
   ctx.strokeStyle = '#9CA3AF';
@@ -1788,7 +2223,6 @@ function drawSchematicPlot(job, pins) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Compute relative offsets in ft for each pin
   const origin = job.centroid || (pins[0]?.coords ? pins[0].coords : null);
   const plotted = pins.map((p, idx) => {
     let east = 0;
@@ -1811,9 +2245,8 @@ function drawSchematicPlot(job, pins) {
     30,
     ...plotted.map((pt) => Math.max(Math.abs(pt.east), Math.abs(pt.north)) * 1.35)
   );
-  const pxPerFt = Math.min(w, h) * 0.42 / maxSpan;
+  const pxPerFt = (Math.min(w, h) * 0.42) / maxSpan;
 
-  // Draw centroid marker
   ctx.fillStyle = '#111827';
   ctx.beginPath();
   ctx.arc(cx, cy, 6, 0, Math.PI * 2);
@@ -1821,7 +2254,6 @@ function drawSchematicPlot(job, pins) {
   ctx.font = 'bold 12px sans-serif';
   ctx.fillText('CENTROID (0,0)', cx + 10, cy - 6);
 
-  // Draw pins
   for (let i = 0; i < plotted.length; i++) {
     const { pin, east, north } = plotted[i];
     const px = cx + east * pxPerFt;
@@ -1848,7 +2280,6 @@ function drawSchematicPlot(job, pins) {
     ctx.fillText(`#${i + 1} ${pin.depth_in}"`, px + 12, py + 4);
   }
 
-  // Compass Rose (Top-Right)
   ctx.fillStyle = '#111827';
   ctx.font = 'bold 14px sans-serif';
   ctx.fillText('N', w - 26, 22);
@@ -1859,7 +2290,6 @@ function drawSchematicPlot(job, pins) {
   ctx.closePath();
   ctx.fill();
 
-  // Scale Bar (Bottom-Left)
   const scaleFt = Math.round(maxSpan / 2);
   const barPx = scaleFt * pxPerFt;
   ctx.strokeStyle = '#111827';
@@ -2011,6 +2441,7 @@ function renderPdfScreen(main) {
 
   const profile = state.profile || {};
   const scans = state.allScans.filter((s) => s.jobsite_id === job.id);
+  const counts = state.allCounts.filter((c) => c.jobsite_id === job.id);
   const runs = state.allRuns.filter((r) => r.jobsite_id === job.id);
   const pins = state.allPins.filter((p) => p.jobsite_id === job.id);
   const o = state.pdfOpts;
@@ -2020,7 +2451,18 @@ function renderPdfScreen(main) {
   const totalLoads = scans.reduce((a, s) => a + (Number(s.truckloads) || 0), 0);
   const totalCost = scans.reduce((a, s) => a + (Number(s.cost_est) || 0), 0);
 
+  const totalUnits = counts.reduce((a, c) => a + (Number(c.count) || 0), 0);
+  const totalCountCost = counts.reduce((a, c) => a + (Number(c.total_cost) || 0), 0);
+
   const photos = [];
+  counts.forEach((c) => {
+    if (c.photo_data) {
+      photos.push({
+        src: c.photo_data,
+        cap: `Count (${c.count} ${c.unit_type}): ${c.label}`
+      });
+    }
+  });
   pins.forEach((p) => {
     if (p.photo_data) {
       const m = UTILITY_META[p.utility_type] || UTILITY_META.water;
@@ -2047,6 +2489,10 @@ function renderPdfScreen(main) {
         <span>Stockpile Volume Schedule (${scans.length})</span>
       </label>
       <label class="check-row">
+        <input type="checkbox" id="opt-cnt" ${o.includeCounts ? 'checked' : ''} />
+        <span>Yard Material &amp; Unit Count Inventory (${counts.length})</span>
+      </label>
+      <label class="check-row">
         <input type="checkbox" id="opt-slp" ${o.includeSlopes ? 'checked' : ''} />
         <span>Slope &amp; Drainage Logs (${runs.length})</span>
       </label>
@@ -2056,11 +2502,10 @@ function renderPdfScreen(main) {
       </label>
       <label class="check-row" style="border-bottom:none;">
         <input type="checkbox" id="opt-pho" ${o.includePhotos ? 'checked' : ''} />
-        <span>Trench &amp; Stockpile Photo Attachments (${photos.length})</span>
+        <span>Field, Trench &amp; Annotated Count Photos (${photos.length})</span>
       </label>
     </div>
 
-    <!-- Live Sheet Preview (also used for Direct Print @media print) -->
     <div class="pdf-sheet" id="pdf-sheet-preview">
       <div class="pdf-sheet-header">
         <div style="display:flex; gap:10px; align-items:center;">
@@ -2071,7 +2516,7 @@ function renderPdfScreen(main) {
           }
           <div>
             <div style="font-size:1.15rem; font-weight:900;">${esc(
-              profile.business_name || 'Harrison Arbitrage LLC'
+              profile.business_name || 'Harrison Hardscaping LLC'
             )}</div>
             <div class="muted" style="font-size:0.82rem;">
               ${esc([profile.address, profile.phone, profile.license_no ? `Lic #${profile.license_no}` : ''].filter(Boolean).join(' | '))}
@@ -2110,7 +2555,7 @@ function renderPdfScreen(main) {
 
       ${
         o.includeVolumes
-          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">1. Stockpile Volume Schedule</h3>
+          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">Stockpile Volume Schedule</h3>
              ${
                scans.length === 0
                  ? `<p class="muted">No volume scans logged.</p>`
@@ -2131,7 +2576,7 @@ function renderPdfScreen(main) {
                             </tr>`
                           )
                           .join('')}
-                        <tr style="background:#FEF3C7; font-weight:800;">
+                        <tr style="background:#f8f3e6; font-weight:800;">
                           <td colspan="2">TOTAL (${totalLoads} loads)</td>
                           <td class="num">${totalYd3.toFixed(1)}</td>
                           <td class="num">${totalTons.toFixed(1)}</td>
@@ -2144,8 +2589,43 @@ function renderPdfScreen(main) {
       }
 
       ${
+        o.includeCounts
+          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">Yard Material &amp; Unit Count Inventory</h3>
+             ${
+               counts.length === 0
+                 ? `<p class="muted">No discrete item counts logged.</p>`
+                 : `<table class="data-table">
+                      <thead>
+                        <tr><th>Location</th><th>Item</th><th class="num">Qty</th><th class="num">LF</th><th class="num">Total</th></tr>
+                      </thead>
+                      <tbody>
+                        ${counts
+                          .map(
+                            (c) => `
+                            <tr>
+                              <td>${esc(c.label)}</td>
+                              <td>${esc(c.item_label)}</td>
+                              <td class="num">${c.count} ${esc(c.unit_type)}</td>
+                              <td class="num">${c.total_lf > 0 ? `${c.total_lf} ft` : '-'}</td>
+                              <td class="num">${fmtMoney(c.total_cost)}</td>
+                            </tr>`
+                          )
+                          .join('')}
+                        <tr style="background:#f8f3e6; font-weight:800;">
+                          <td colspan="2">TOTAL COUNTED ITEMS</td>
+                          <td class="num">${totalUnits} units</td>
+                          <td class="num">-</td>
+                          <td class="num">${fmtMoney(totalCountCost)}</td>
+                        </tr>
+                      </tbody>
+                    </table>`
+             }`
+          : ''
+      }
+
+      ${
         o.includeSlopes
-          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">2. Slope &amp; Drainage Logs</h3>
+          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">Slope &amp; Drainage Logs</h3>
              ${
                runs.length === 0
                  ? `<p class="muted">No slope runs logged.</p>`
@@ -2176,7 +2656,7 @@ function renderPdfScreen(main) {
 
       ${
         o.includePins
-          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">3. Utility As-Built Records</h3>
+          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">Utility As-Built Records</h3>
              ${
                pins.length === 0
                  ? `<p class="muted">No buried-line pins logged.</p>`
@@ -2209,7 +2689,7 @@ function renderPdfScreen(main) {
 
       ${
         o.includePhotos && photos.length > 0
-          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">4. Photo Attachments</h3>
+          ? `<h3 style="margin:10px 0 6px; font-size:0.95rem;">Photo Attachments</h3>
              <div class="photo-grid-2">
                ${photos
                  .map(
@@ -2248,6 +2728,10 @@ function renderPdfScreen(main) {
     o.includeVolumes = e.target.checked;
     renderPdfScreen(main);
   };
+  document.getElementById('opt-cnt').onchange = (e) => {
+    o.includeCounts = e.target.checked;
+    renderPdfScreen(main);
+  };
   document.getElementById('opt-slp').onchange = (e) => {
     o.includeSlopes = e.target.checked;
     renderPdfScreen(main);
@@ -2268,6 +2752,7 @@ function renderPdfScreen(main) {
         profile,
         jobsite: job,
         scans,
+        counts,
         runs,
         pins,
         options: o
@@ -2286,7 +2771,7 @@ function renderPdfScreen(main) {
 }
 
 /* ==========================================================================
-   SCREEN 7: CONTRACTOR BRANDING & MATERIAL PRICE LIST SETTINGS
+   SCREEN 7: CONTRACTOR BRANDING & CATALOG SETTINGS
    ========================================================================== */
 function renderSettingsScreen(main) {
   const p = state.profile || {};
@@ -2358,9 +2843,46 @@ function renderSettingsScreen(main) {
       </form>
     </div>
 
+    <!-- v1.1 Yard Unit Catalog Manager -->
     <div class="card">
       <div class="card-title">
-        <span>Material Price List Manager</span>
+        <span>Yard Unit Catalog (Pipes, Posts, Conduit)</span>
+        <button type="button" class="btn btn-dark btn-sm" id="btn-add-unit">+ Add</button>
+      </div>
+      ${state.unitItems
+        .map(
+          (u) => `
+          <div class="mat-item" data-unit-key="${esc(u.key)}">
+            <div class="field-group" style="margin-bottom:8px;">
+              <label>Item Name</label>
+              <input class="input" data-ufield="label" value="${esc(u.label)}" />
+            </div>
+            <div class="btn-row-3" style="margin-bottom:8px;">
+              <div class="field-group" style="margin:0;">
+                <label>Unit</label>
+                <input class="input" data-ufield="unit_type" value="${esc(u.unit_type)}" />
+              </div>
+              <div class="field-group" style="margin:0;">
+                <label>Len (ft)</label>
+                <input class="input" type="number" step="0.5" data-ufield="unit_length_ft" value="${u.unit_length_ft}" />
+              </div>
+              <div class="field-group" style="margin:0;">
+                <label>Price ($)</label>
+                <input class="input" type="number" step="0.5" data-ufield="unit_price" value="${u.unit_price}" />
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-pass btn-sm" data-save-unit="${esc(u.key)}">Save Item</button>
+              <button type="button" class="btn btn-danger btn-sm" data-del-unit="${esc(u.key)}">Delete</button>
+            </div>
+          </div>`
+        )
+        .join('')}
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Bulk Material Price List</span>
         <button type="button" class="btn btn-dark btn-sm" id="btn-add-mat">+ Add</button>
       </div>
       ${state.materials
@@ -2415,6 +2937,18 @@ function renderSettingsScreen(main) {
         </button>
       </div>
     </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>About GradeYard</span>
+        <span class="badge badge-pass">v1.2.0</span>
+      </div>
+      <div style="display:grid; gap:8px; font-size:0.9rem; color:var(--text-muted);">
+        <div><strong style="color:var(--text-main);">Brand &amp; Owner:</strong> Harrison Hardscaping LLC (harrisonhardscaping.com)</div>
+        <div><strong style="color:var(--text-main);">Developed &amp; Published By:</strong> Harrison Arbitrage LLC</div>
+        <div><strong style="color:var(--text-main);">Architecture:</strong> 100% Offline-First Static PWA (IndexedDB Local Storage)</div>
+      </div>
+    </div>
   `;
 
   document.getElementById('profile-form').onsubmit = async (e) => {
@@ -2458,6 +2992,77 @@ function renderSettingsScreen(main) {
     };
   }
 
+  // Unit Catalog Handlers
+  main.querySelectorAll('[data-save-unit]').forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.saveUnit;
+      const box = main.querySelector(`.mat-item[data-unit-key="${CSS.escape(key)}"]`);
+      await saveUnitItem({
+        key,
+        label: box.querySelector('[data-ufield="label"]').value,
+        unit_type: box.querySelector('[data-ufield="unit_type"]').value,
+        unit_length_ft: Number(box.querySelector('[data-ufield="unit_length_ft"]').value),
+        unit_price: Number(box.querySelector('[data-ufield="unit_price"]').value)
+      });
+      await refreshData();
+      showToast('Yard item updated');
+    };
+  });
+
+  main.querySelectorAll('[data-del-unit]').forEach((btn) => {
+    btn.onclick = async () => {
+      await deleteUnitItem(btn.dataset.delUnit);
+      await refreshData();
+      showToast('Yard item deleted');
+      renderSettingsScreen(main);
+    };
+  });
+
+  document.getElementById('btn-add-unit').onclick = () => {
+    openModal(`
+      <div class="modal-header">
+        <h2>+ Add Yard Unit Item</h2>
+        <button type="button" class="btn btn-sm" id="add-unit-close">Close</button>
+      </div>
+      <form id="add-unit-form">
+        <div class="field-group">
+          <label for="au-label">Item Label *</label>
+          <input id="au-label" class="input" required placeholder='e.g., 36" RCP Concrete Pipe (8 ft)' />
+        </div>
+        <div class="btn-row-3">
+          <div class="field-group">
+            <label for="au-type">Unit</label>
+            <input id="au-type" class="input" value="ea" required />
+          </div>
+          <div class="field-group">
+            <label for="au-len">Len (ft)</label>
+            <input id="au-len" class="input" type="number" step="0.5" value="0" />
+          </div>
+          <div class="field-group">
+            <label for="au-price">Price ($)</label>
+            <input id="au-price" class="input" type="number" step="0.5" value="25" required />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-field btn-block">Add to Yard Catalog</button>
+      </form>
+    `);
+    document.getElementById('add-unit-close').onclick = closeModal;
+    document.getElementById('add-unit-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await saveUnitItem({
+        label: document.getElementById('au-label').value,
+        unit_type: document.getElementById('au-type').value,
+        unit_length_ft: Number(document.getElementById('au-len').value),
+        unit_price: Number(document.getElementById('au-price').value)
+      });
+      await refreshData();
+      closeModal();
+      showToast('Custom yard item added');
+      renderSettingsScreen(main);
+    };
+  };
+
+  // Bulk Materials Handlers
   main.querySelectorAll('[data-save-mat]').forEach((btn) => {
     btn.onclick = async () => {
       const key = btn.dataset.saveMat;
@@ -2487,7 +3092,7 @@ function renderSettingsScreen(main) {
   document.getElementById('btn-add-mat').onclick = () => {
     openModal(`
       <div class="modal-header">
-        <h2>+ Add Custom Material</h2>
+        <h2>+ Add Bulk Material</h2>
         <button type="button" class="btn btn-sm" id="add-mat-close">Close</button>
       </div>
       <form id="add-mat-form">
@@ -2531,7 +3136,7 @@ function renderSettingsScreen(main) {
       });
       await refreshData();
       closeModal();
-      showToast('Custom material added');
+      showToast('Custom bulk material added');
       renderSettingsScreen(main);
     };
   };
@@ -2566,7 +3171,7 @@ function renderSettingsScreen(main) {
   };
 
   document.getElementById('btn-reset-demo').onclick = async () => {
-    if (!confirm('Reset all local data and load the GradeYard demo jobsite?')) return;
+    if (!confirm('Reset all local data and load the GradeYard v1.2 demo jobsite?')) return;
     const demoId = await resetDemoData();
     await refreshData();
     showToast('Demo data loaded');
@@ -2579,7 +3184,6 @@ async function boot() {
   await initDatabase();
   await refreshData();
 
-  // Initialize hardware controllers
   slopeController = new SlopeSensorController(
     ({ smoothDeg, rawDeg, tareOffsetDeg }) => {
       state.slope.smoothDeg = smoothDeg;
@@ -2628,7 +3232,6 @@ async function boot() {
     state.slope.wakeActive = active;
   });
 
-  // Persistent Bottom Nav & Back Button
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.onclick = () => navigate(btn.dataset.tab);
   });
@@ -2645,16 +3248,12 @@ async function boot() {
     if (e.target.id === 'modal-backdrop') closeModal();
   };
 
-  // Online / Offline listeners
   updateNetworkPill();
   window.addEventListener('online', updateNetworkPill);
   window.addEventListener('offline', updateNetworkPill);
 
-  // Register Offline-First Service Worker (relative path for GitHub Pages subpath)
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service Worker requires HTTPS or localhost
-    });
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   render();
