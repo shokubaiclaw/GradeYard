@@ -1,13 +1,13 @@
 {
-  "name": "GradeYard — Bulk Volume & Drainage Slope Estimator",
+  "name": "GradeYard — Harrison Hardscaping LLC",
   "short_name": "GradeYard",
-  "description": "Offline-first field estimator for bulk material stockpile volumes, yard grading slope HUD, buried-line trench pins, and branded PDF estimates by Harrison Arbitrage LLC.",
+  "description": "Offline-first field estimator for bulk material stockpile volumes, photo tap-to-count yard inventory, live IMU slope HUD, buried-line trench pins, and branded PDF estimates by Harrison Hardscaping LLC.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#F3F4F6",
-  "theme_color": "#111827",
+  "background_color": "#f8f9fa",
+  "theme_color": "#2b4c6f",
   "categories": ["business", "productivity", "utilities"],
   "icons": [
     {

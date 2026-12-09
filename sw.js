@@ -1,5 +1,5 @@
-/* GradeYard Cache-First Service Worker (Phase-1 Offline-First PWA) */
-const CACHE_NAME = 'gradeyard-pwa-v1.0.0';
+/* GradeYard Cache-First Service Worker (Harrison Hardscaping LLC — PWA v1.2.0) */
+const CACHE_NAME = 'gradeyard-pwa-v1.2.0';
 
 const PRECACHE_ASSETS = [
   './',
