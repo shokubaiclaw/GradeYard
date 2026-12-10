@@ -1,7 +1,11 @@
-# GradeYard v1.3 — Offline-First Field Estimator PWA
+# GradeYard v1.3.1 — Offline-First Field Estimator PWA
 
 **Developer:** Harrison AI Agents (`harrisonaiagents.com`)  
 **Publisher:** Harrison Arbitrage LLC (`HA_LLC`, D-U-N-S `14-199-8871`)
+
+### v1.3.1 Release Highlights
+- **iOS Squircle-Safe Icon Redesign (`icons/`):** Regenerated `icon-192.png` (192x192), `icon-512.png` (512x512), and added `apple-touch-icon.png` (180x180) from a 1024x1024 master with a 100% full-bleed Slate Blue (`#2b4c6f`) background, zero inner/outer border, and >=18% safe-zone margins around the Heraldic Gold pyramid, Silver level bar, and `"GY"` monogram.
+- **PWA Shell & Cache Bump (`sw.js`, `index.html`):** Linked `./icons/apple-touch-icon.png` in `index.html`, precached it in `sw.js`, bumped `CACHE_NAME` to `gradeyard-pwa-v1.3.1`, and cleaned up legacy `styles.css` header comments.
 
 ### v1.3.0 Release Highlights
 - **Settings -> Profile Configuration:** Upload any logo image (auto center-cropped to 1:1 square via `compressSquareLogoFile` and stored offline in IndexedDB `contractor_profile.logo_base64` with live preview, Default restore, and Remove actions) plus editable **Company Name**, **Email Address**, **Phone Number**, **Location/Address**, **License #**, and **Estimator Name**.

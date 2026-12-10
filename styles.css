@@ -1,6 +1,6 @@
 /* ==========================================================================
-   GradeYard v1.2 — Harrison Hardscaping LLC Outdoor Daylight Design System
-   Official Palette (harrisonhardscaping.com):
+   GradeYard v1.3.1 — Outdoor Daylight Design System (Harrison AI Agents / Harrison Arbitrage LLC)
+   Approved GradeYard Palette:
      Masonry Slate Blue: #2b4c6f (Primary) | #3b628b (Light)
      Heraldic Gold:      #c5a059 (Gold)    | #e8d08d (Light) | #b08d44 (Dark)
      Heraldic Silver:    #a9a9a9 (Silver)  | #7d8287 (Muted) | #e2e5e8 (Light)
@@ -9,7 +9,7 @@
    ========================================================================== */
 
 :root {
-  /* Harrison Hardscaping LLC Official Brand Tokens */
+  /* GradeYard Brand Tokens */
   --slate-blue: #2b4c6f;
   --slate-blue-light: #3b628b;
   --slate-blue-deep: #1e3752;
