@@ -1,5 +1,5 @@
 /**
- * GradeYard v1.3 — Offline-First Mobile PWA Application Controller (Harrison AI Agents / Harrison Arbitrage LLC)
+ * GradeYard v1.3.1 — Offline-First Mobile PWA Application Controller (Harrison AI Agents / Harrison Arbitrage LLC)
  * Implements all 7 Phase-1 screens + v1.1 Fixed 5-Gal Bucket Reticle
  * and Photo Tap-to-Count Yard Material Inventory.
  */
@@ -2965,7 +2965,7 @@ function renderSettingsScreen(main) {
     <div class="card">
       <div class="card-title">
         <span>About GradeYard</span>
-        <span class="badge badge-pass">v1.3.0</span>
+        <span class="badge badge-pass">v1.3.1</span>
       </div>
       <div style="display:grid; gap:8px; font-size:0.9rem; color:var(--text-muted);">
         <div><strong style="color:var(--text-primary);">Developer:</strong> Harrison AI Agents (harrisonaiagents.com)</div>
