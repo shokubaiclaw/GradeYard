@@ -1,5 +1,5 @@
 /* GradeYard Cache-First Service Worker (PWA v1.3.1 — Harrison AI Agents / Harrison Arbitrage LLC) */
-const CACHE_NAME = 'gradeyard-pwa-v1.3.1';
+const CACHE_NAME = 'gradeyard-pwa-v1.3.2';
 
 const PRECACHE_ASSETS = [
   './',

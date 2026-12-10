@@ -3288,7 +3288,7 @@ async function boot() {
   window.addEventListener('offline', updateNetworkPill);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   }
 
   render();
