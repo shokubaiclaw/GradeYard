@@ -1,4 +1,5 @@
 # GradeYard — `assets/` Static Media
 
-Contains static media bundled with the GradeYard PWA:
-- `default-logo.jpg` — Default square company logo pre-loaded into Settings -> Profile Configuration during Phase-1 private field testing (user-replaceable in Settings; replace with a neutral placeholder before public store release).
+Reserved for optional static app media bundled with the GradeYard PWA.
+
+As of v1.3.3 (Google Play Public Release), all temporary Phase-1 private testing logos have been removed. Contractors upload their own square (1:1) company logo directly in **Settings -> Profile Configuration**, where it is stored locally in IndexedDB and rendered on exported PDF estimates.

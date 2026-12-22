@@ -1,5 +1,5 @@
-/* GradeYard Cache-First Service Worker (PWA v1.3.1 — Harrison AI Agents / Harrison Arbitrage LLC) */
-const CACHE_NAME = 'gradeyard-pwa-v1.3.2';
+/* GradeYard Cache-First Service Worker (PWA v1.3.3 — Harrison AI Agents / Harrison Arbitrage LLC) */
+const CACHE_NAME = 'gradeyard-pwa-v1.3.3';
 
 const PRECACHE_ASSETS = [
   './',
@@ -9,7 +9,7 @@ const PRECACHE_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
-  './assets/default-logo.jpg',
+  './favicon.ico',
   './vendor/jspdf.umd.min.js',
   './js/app.js',
   './js/db.js',

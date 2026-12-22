@@ -1,5 +1,5 @@
 /**
- * GradeYard v1.3.1 — Offline-First Mobile PWA Application Controller (Harrison AI Agents / Harrison Arbitrage LLC)
+ * GradeYard v1.3.3 — Offline-First Mobile PWA Application Controller (Harrison AI Agents / Harrison Arbitrage LLC)
  * Implements all 7 Phase-1 screens + v1.1 Fixed 5-Gal Bucket Reticle
  * and Photo Tap-to-Count Yard Material Inventory.
  */
@@ -8,7 +8,6 @@ import {
   initDatabase,
   getProfile,
   saveProfile,
-  DEFAULT_LOGO_BASE64,
   getAllMaterials,
   saveMaterial,
   deleteMaterial,
@@ -2807,7 +2806,6 @@ function renderSettingsScreen(main) {
                   Upload Square Logo
                   <input id="set-logo-file" type="file" accept="image/*" hidden />
                 </label>
-                <button type="button" class="btn btn-sm" id="btn-reset-logo">Default</button>
                 ${
                   p.logo_base64
                     ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-logo">Remove</button>`
@@ -2825,26 +2823,26 @@ function renderSettingsScreen(main) {
         <div class="form-grid-2">
           <div class="field-group">
             <label for="set-email">Email Address</label>
-            <input id="set-email" class="input" type="email" value="${esc(p.email)}" placeholder="info@company.com" />
+            <input id="set-email" class="input" type="email" value="${esc(p.email)}" placeholder="info@yourcompany.com" />
           </div>
           <div class="field-group">
             <label for="set-phone">Phone Number</label>
-            <input id="set-phone" class="input" type="tel" value="${esc(p.phone)}" placeholder="443-991-9896" />
+            <input id="set-phone" class="input" type="tel" value="${esc(p.phone)}" placeholder="(555) 123-4567" />
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field-group">
             <label for="set-addr">Location / Street Address</label>
-            <input id="set-addr" class="input" value="${esc(p.address)}" />
+            <input id="set-addr" class="input" value="${esc(p.address)}" placeholder="City, State or Street Address" />
           </div>
           <div class="field-group">
             <label for="set-lic">License / Reg #</label>
-            <input id="set-lic" class="input" value="${esc(p.license_no)}" />
+            <input id="set-lic" class="input" value="${esc(p.license_no)}" placeholder="Optional License / Reg #" />
           </div>
         </div>
         <div class="field-group">
           <label for="set-est">Estimator Name</label>
-          <input id="set-est" class="input" value="${esc(p.estimator_name)}" />
+          <input id="set-est" class="input" value="${esc(p.estimator_name)}" placeholder="Field Estimator" />
         </div>
 
         <p class="section-label" style="margin-top:14px;">Engineering Defaults</p>
@@ -2965,7 +2963,7 @@ function renderSettingsScreen(main) {
     <div class="card">
       <div class="card-title">
         <span>About GradeYard</span>
-        <span class="badge badge-pass">v1.3.1</span>
+        <span class="badge badge-pass">v1.3.3</span>
       </div>
       <div style="display:grid; gap:8px; font-size:0.9rem; color:var(--text-muted);">
         <div><strong style="color:var(--text-primary);">Developer:</strong> Harrison AI Agents (harrisonaiagents.com)</div>
@@ -3006,16 +3004,6 @@ function renderSettingsScreen(main) {
       showToast(err.message);
     }
   };
-
-  const resetLogoBtn = document.getElementById('btn-reset-logo');
-  if (resetLogoBtn) {
-    resetLogoBtn.onclick = async () => {
-      await saveProfile({ ...p, logo_base64: DEFAULT_LOGO_BASE64, logo_cleared: false });
-      await refreshData();
-      showToast('Default square logo restored');
-      renderSettingsScreen(main);
-    };
-  }
 
   const clearLogoBtn = document.getElementById('btn-clear-logo');
   if (clearLogoBtn) {
